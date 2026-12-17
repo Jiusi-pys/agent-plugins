@@ -30,6 +30,7 @@ Include:
 - **Scope and baseline:** exact artifact reviewed and exclusions.
 - **Intent:** short statement labeled `stated` or `inferred`.
 - **Risk tier:** tier and the dimensions that drove it.
+- **Review process:** identify the version, delegated or single-agent mode, completed rounds and outcome. Note material changes of judgment with citations and list unresolved objections separately. For a skipped or interrupted review, explain the gap. For fixes, distinguish earlier findings from the latest reviewed state.
 - **Evidence ledger:** commands/checks inspected or run, outcomes, and gaps. Distinguish `passed`, `failed`, `not run`, and `not applicable`.
 - **Human decision points:** choices about product intent, risk acceptance, ownership, or high-blast-radius release.
 - **Residual risk:** what this review could not establish.

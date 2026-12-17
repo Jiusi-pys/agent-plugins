@@ -14,7 +14,7 @@ The Codex catalog is [`.agents/plugins/marketplace.json`](.agents/plugins/market
 | --- | --- |
 | [video-text-extract](plugins/video-text-extract/README.md) | Windows video-link speech extraction with local Whisper large-v3, Qwen 27B and Luna review; title-named TXT and intermediate cleanup |
 | [fenbi-exporter](plugins/fenbi-exporter/README.md) | Download Fenbi course attachments and export exercise records with local images, uncertainty marks, favorites, and version snapshots |
-| [agentic-review](plugins/agentic-review/README.md) | Risk-tiered, evidence-based code and software design review |
+| [agentic-review](plugins/agentic-review/README.md) | Risk-tiered code and design review with structured reviewer and critic disagreement |
 | [epub-editor](plugins/epub-editor/README.md) | Bidirectional TXT, EPUB, MOBI, HTML, Markdown, AZW3, DOCX, RTF, FB2, and ODT conversion; EPUB metadata, word counts, navigation, figure captions, superscript note references, and cover editing |
 | [weread-exporter](plugins/weread-exporter/README.md) | Export personally authorized WeRead books to Markdown with inline illustrations |
 | [book-translator](plugins/book-translator/README.md) | EPUB translation into Chinese and Classical Chinese modernization with live research agents, independent drafts, detailed notes, and full review |

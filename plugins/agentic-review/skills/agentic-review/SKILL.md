@@ -1,6 +1,6 @@
 ---
 name: agentic-review
-description: Review local code changes or software design documents with risk-tiered depth, deterministic evidence, adversarial analysis, and explicit human decision gates. Use for working-tree, staged, commit, branch, file, directory, architecture proposal, RFC, ADR, or technical design reviews. Do not activate for ordinary implementation or editing unless the user also asks for a review.
+description: Review code changes, plans and software designs using risk tiers and structured reviewer–critic disagreement. Use for adversarial review of working trees, staged changes, commits, branches, files, directories, RFCs and ADRs, including review with requested fixes. Do not activate for ordinary implementation alone.
 ---
 
 # Agentic Review
@@ -48,7 +48,7 @@ Read [references/risk-model.md](references/risk-model.md) and assign the minimum
 - For RFCs, ADRs, architecture notes, API proposals, schemas, rollout plans, or other software design documents, read and follow [references/design-review.md](references/design-review.md).
 - If the target mixes design and implementation, apply both and cross-check whether the implementation actually realizes the design.
 
-Perform distinct passes from the raw artifact rather than merely elaborating the first conclusion:
+After the reviewability check below, follow [the adversarial review protocol](references/adversarial-review.md) for each reviewable target. Coordinate a reviewer subagent followed by a fresh critic subagent when delegation is permitted and available. Use the documented single-agent fallback otherwise. Only the coordinator delegates. Give the reviewer these lenses:
 
 1. **Comprehension pass:** reconstruct intent, behavior, boundaries, and changed assumptions.
 2. **Adversarial pass:** search for counterexamples, failure modes, abuse cases, and invalid assumptions.
@@ -61,6 +61,10 @@ For Tier 3 work, explicitly recommend an independent reviewer with different pri
 Flag the artifact as `not ready for full review` when missing context or evidence makes a trustworthy deep review uneconomic, for example: an unexplained sprawling diff, absent or contradictory intent, generated noise dominating the change, no feasible validation story for consequential behavior, or weakened safeguards presented as a fix.
 
 Still report high-confidence findings already established, but do not manufacture completeness. State the smallest concrete action that would make the artifact reviewable.
+
+## Resolve disagreements before reporting
+
+Keep the target fixed for up to five reviewer–critic rounds. Require a verdict on every finding and an explicit assessment of omissions even for an empty review. Resolve objections against the source before reporting. For authorized fixes, follow the protocol's version and re-review rules.
 
 ## Produce the report
 

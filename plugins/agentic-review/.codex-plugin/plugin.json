@@ -1,12 +1,12 @@
 {
   "name": "agentic-review",
-  "version": "0.1.1",
-  "description": "Risk-tiered, evidence-first review for local code changes and software design documents.",
+  "version": "0.2.0",
+  "description": "Review code and designs with risk tiers, a reviewer and a critic who checks findings against the source.",
   "author": {
     "name": "Local Codex user"
   },
   "license": "MIT",
-  "keywords": ["review", "code-review", "design-review", "risk", "verification"],
+  "keywords": ["review", "code-review", "adversarial-review", "design-review", "risk", "verification"],
   "skills": "./skills/",
   "interface": {
     "displayName": "Agentic Review",
@@ -14,13 +14,13 @@
     "composerIcon": "./assets/composer-icon.svg",
     "logo": "./assets/logo.svg",
     "logoDark": "./assets/logo-dark.svg",
-    "shortDescription": "Evidence-first review for code and designs",
-    "longDescription": "Triage local code changes and software design documents by blast radius, run appropriate verification, surface high-confidence findings, and reserve consequential decisions for a human owner.",
+    "shortDescription": "Adversarial review for code and designs",
+    "longDescription": "Review a fixed version of code or a design. A critic checks each finding and looks for omissions. Reports explain the evidence, unresolved disagreements and any limits on independent review.",
     "developerName": "Local Codex user",
     "category": "Productivity",
     "capabilities": ["Read", "Analyze"],
     "defaultPrompt": [
-      "Review my local code changes by risk and evidence.",
+      "Review my local changes with a reviewer and critic. Report evidence and unresolved disagreements.",
       "Review this design document and identify decision gaps."
     ]
   }
