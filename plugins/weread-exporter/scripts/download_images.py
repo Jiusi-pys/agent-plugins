@@ -35,7 +35,9 @@ def main(book_id):
 
     tasks = []
     for jf in sorted(glob.glob(os.path.join(raw_dir, "*.json"))):
-        for im in json.load(open(jf)).get("images", []):
+        with open(jf, encoding="utf-8") as source:
+            images = json.load(source).get("images", [])
+        for im in images:
             tasks.append((im["url"], os.path.join(img_dir, im["file"])))
 
     print(f"共 {len(tasks)} 张图片，8 线程并发下载（强制IPv4）...")
@@ -59,6 +61,7 @@ def main(book_id):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     raw = sys.argv[1].rstrip("/")
     book_id = raw.split("/")[-1] if "weread" in raw else raw
     main(book_id)

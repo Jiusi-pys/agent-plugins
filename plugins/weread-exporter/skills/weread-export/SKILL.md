@@ -29,7 +29,7 @@ python scripts/export_precise.py <weread-reader-url-or-book-id>
 
 On first run, a Chromium window asks the user to sign in or scan the WeRead QR code. Do not request, handle, or store the user's credentials. The browser profile is retained in the chosen working directory for later authorized runs.
 
-The exporter writes chapters, image records, downloaded images, and a merged Markdown file under `output/`. It automatically resumes from saved chapters after an interruption.
+The exporter writes chapters, image records, downloaded images, and a merged Markdown file under `output/`. After an interruption, rerun the same command. If the reader opens on the unique last spread in `output/<book-id>/_partial.json`, the exporter resumes there. Otherwise it verifies the catalog beginning and starts over.
 
 ## Download images separately
 
@@ -43,6 +43,4 @@ python scripts/download_images.py <weread-reader-url-or-book-id>
 
 Check that `output/<book-id>/chapters/` contains Markdown files and that the merged Markdown file exists directly under `output/`. Report missing images or page-access restrictions plainly; do not attempt to circumvent the platform's restrictions.
 
-Check the process exit status before reporting success. Exit code 1 with an incomplete-export message means the reader stopped without a confirmed book ending and without chapter progress. Chapter files may be partial; preserve them and the raw records for inspection. This run does not publish a merged book, and a merged file from an earlier run does not establish completion of the current run.
-
-The 2026-10-11 Linux regression run passed all 19 tests using locally supplied pages in actual Chromium, including ASCII preservation and recurring illustrations. It did not validate a live account or every website rendering path; verify the user's export contents and completion state on each actual run.
+Check the process exit status before reporting success. A failed catalog jump or a stalled reader without an explicit end control returns 1. Keep the UTF-8 checkpoint if one was written. An existing merged document and numbered files can be from an earlier run. Verify the copyright or opening page, chapter boundaries, last page and image links against the reader.

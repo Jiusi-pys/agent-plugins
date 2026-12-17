@@ -307,6 +307,89 @@ def load_last_catalog_title(catalog_path):
         return ""
 
 
+def clean_title(title):
+    return re.sub(r'当前读到\s*\d+(?:\.\d+)?%.*$', '', title).strip()
+
+
+def normalized(text):
+    return re.sub(r'[\s\u200b\ufeff\u2060\xad]', '', text)
+
+
+def split_chapters(pages, catalog):
+    """Prefer printed heading lines over the spread's (possibly lagging) header."""
+    headers = {normalized(title) for title, _ in pages}
+    titles = {normalized(t): t for t in catalog if normalized(t) in headers}
+    # A short chapter can start and end on the same spread without a header.
+    for t in catalog:
+        if re.match(r'^(序章|终章|第.+?章|版权信息)', t):
+            titles[normalized(t)] = t
+    titles.pop('', None)
+    longest = max(map(len, titles), default=0)
+    chunks = []
+    active = pages[0][0]
+    body = []
+    previous_header = active
+    for header, blocks in pages:
+        boundaries = {}
+        for i, block in enumerate(blocks):
+            if block['type'] != 'text':
+                continue
+            key = ''
+            for j in range(i, len(blocks)):
+                if blocks[j]['type'] != 'text':
+                    break
+                key += normalized(blocks[j]['text'])
+                if len(key) > longest:
+                    break
+                if key in titles:
+                    boundaries[i] = (titles[key], j + 1)
+        if (header and header != previous_header and header != active
+                and not any(t == header for t, _ in boundaries.values())):
+            if body:
+                chunks.append((active, body))
+            active, body = header, []
+        previous_header = header
+        i = 0
+        while i < len(blocks):
+            if i in boundaries:
+                title, end = boundaries[i]
+                if title != active and body:
+                    chunks.append((active, body))
+                    body = []
+                active = title
+                i = end
+            else:
+                body.append(blocks[i])
+                i += 1
+    if body:
+        chunks.append((active, body))
+    return chunks
+
+
+def can_resume(pages, current):
+    return bool(pages and current[1] and pages[-1] == current and pages.count(current) == 1)
+
+
+def write_json(path, data):
+    tmp = str(path) + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def read_json(path, default):
+    if not path or not os.path.isfile(path):
+        return default
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+async def at_book_end(page):
+    end = page.get_by_text(re.compile(r"^(标记读完|已读完)$"))
+    return (await end.first.is_visible()
+            and not await page.get_by_text("下一页", exact=True).first.is_visible())
+
+
 async def _title(page):
     return await page.evaluate(
         "() => document.querySelector('.renderTargetPageInfo_header_chapterTitle')?.textContent?.trim() || ''")
@@ -330,6 +413,9 @@ async def goto_first_chapter(page, catalog_path=None):
         await asyncio.sleep(1.5)
         titles = await page.evaluate("""() => Array.from(
             document.querySelectorAll('.readerCatalog_list_item')).map(el => el.textContent.trim())""")
+        titles = [clean_title(t) for t in titles if clean_title(t)]
+        if not titles:
+            raise ValueError("没有可用目录")
         if titles and catalog_path:
             with open(catalog_path, "w", encoding="utf-8") as f:
                 json.dump(titles, f, ensure_ascii=False)
@@ -338,27 +424,24 @@ async def goto_first_chapter(page, catalog_path=None):
             if (sc) sc.scrollTop = 0;
         }""")
         await asyncio.sleep(1)
-        item = page.locator(".readerCatalog_list_item").first
+        item = page.locator(".readerCatalog_list_item:visible").first
         first_title = (await item.text_content() or "").strip()
-        previous_title = await _title(page)
-        previous_chars = await page.evaluate("() => window.__wr_chars")
-        await page.evaluate("() => window.__wr_reset()")
-        try:
-            await item.click(timeout=4000)
-            await asyncio.sleep(3)
-        finally:
-            # Clicking the current chapter may not repaint its canvas.
-            if (await page.evaluate("() => window.__wr_count()") == 0
-                    and await _title(page) == previous_title):
-                await page.evaluate("chars => { window.__wr_chars = chars; }", previous_chars)
-        try:
-            await page.click("button.readerControls_item.catalog", timeout=2000)
-        except Exception:
+        # The cover can hide a pre-painted copyright spread. A catalog click
+        # need not cause a repaint, so keep the per-canvas paint buffers intact.
+        await item.click(timeout=4000)
+        await asyncio.sleep(3)
+        if await page.evaluate("() => !!document.querySelector('.readerCatalog_list_item')?.offsetWidth"):
             await page.keyboard.press("Escape")
-        await asyncio.sleep(2)
+            await asyncio.sleep(0.5)
+        actual = clean_title(await _title(page))
+        expected = titles[:2] if titles[0] in ("扉页", "封面") else titles[:1]
+        if not actual or actual not in expected or clean_title(first_title) != titles[0]:
+            raise ValueError(f"目录首项与当前页不符：{first_title} / {actual}")
     except Exception as e:
         print(f"  ⚠️  目录跳转异常: {e}")
-    print(f"  ✅ 已跳到全书开头，当前:「{await _title(page)}」(点击首项「{first_title}」)")
+        return False
+    print(f"  ✅ 已跳到全书开头，当前:「{actual}」")
+    return True
 
 
 def save_chapter(ch_title, blocks, ch_idx, md_dir, raw_dir):
@@ -378,8 +461,6 @@ def save_chapter(ch_title, blocks, ch_idx, md_dir, raw_dir):
 
 async def run_session(book_id, md_dir, raw_dir, start_idx,
                       goto_first=False, catalog_path=None):
-    reached_end = False
-    last_cat_title = load_last_catalog_title(catalog_path) if catalog_path else ""
     async with async_playwright() as p:
         ctx = await p.chromium.launch_persistent_context(
             USER_DATA_DIR, headless=False, viewport={"width": 1200, "height": 900},
@@ -409,114 +490,72 @@ async def run_session(book_id, md_dir, raw_dir, start_idx,
         await asyncio.sleep(5)
 
         book_title, book_author = await fetch_book_title(page)
-        if goto_first:
-            await goto_first_chapter(page, catalog_path)
-            last_cat_title = load_last_catalog_title(catalog_path)
+        checkpoint = os.path.join(os.path.dirname(md_dir), '_partial.json')
+        pages = read_json(checkpoint, [])
+        catalog = read_json(catalog_path, [])
 
-        await page.mouse.click(600, 450)
-        await asyncio.sleep(0.5)
-
-        current_chapter = await _title(page)
-        print(f"  📖 {book_title} — {book_author}")
-        print(f"  会话开始:「{current_chapter}」\n")
-
-        ch_idx = start_idx
-        ch_blocks = []
-        total_chars = total_imgs = 0
-        chapters_this_session = 0
-        stale = 0
-        page_num = 0
-        last_capture = None
-
-        async def capture_current_page():
-            """抓当前页的有序块，累加到 ch_blocks；返回是否有新内容"""
-            nonlocal last_capture
-            await asyncio.sleep(0.3)
-            snapshot = await page.evaluate("() => window.__wr_snapshot()")
-            chars, rects = snapshot["chars"], snapshot["rects"]
-            imgs = await page.evaluate(VIEWPORT_IMGS_JS)
-            current_capture = {"chars": chars, "rects": rects, "images": imgs}
-            if last_capture is not None:
-                if current_capture == last_capture:
-                    return False
-                # Resetting our text buffer is not a browser render. The rectangle
-                # snapshot includes paint revisions, so a real clear/repaint (even
-                # a text-free or identical page) must not be treated as a stall.
-                if (not chars and imgs == last_capture["images"]
-                        and rects == last_capture["rects"]):
-                    return False
-            new_blocks = build_page_blocks(chars, imgs, rects)
-            if not new_blocks:
-                return False
-            ch_blocks.extend(new_blocks)
-            last_capture = current_capture
-            return True
-
-        # 首页已由导航绘制，保留捕获结果；等待本身不会触发重绘。
-        await wait_stable(page, 0)
-        await capture_current_page()
-
-        while True:
-            await page.evaluate("() => window.__wr_reset()")
-            await page.mouse.click(600, 450)
-            await page.keyboard.press("ArrowRight")
-            await asyncio.sleep(1.0)
+        async def capture():
             await wait_stable(page, 0)
+            snap = await page.evaluate("() => window.__wr_snapshot()")
+            imgs = await page.evaluate(VIEWPORT_IMGS_JS)
+            return [await _title(page), build_page_blocks(snap["chars"], imgs, snap["rects"])], snap["rects"]
 
-            new_chapter = await _title(page)
-            if new_chapter and new_chapter != current_chapter:
-                # 章节切换：保存上一章
-                n, imgs = save_chapter(current_chapter, ch_blocks, ch_idx, md_dir, raw_dir)
-                total_chars += n; total_imgs += len(imgs)
-                note = f" +{len(imgs)}图" if imgs else ""
-                print(f"  [{ch_idx:4d}] {current_chapter[:32]:32s} {n:6d}字 ({page_num}页){note}")
-                is_last = bool(last_cat_title and current_chapter == last_cat_title)
-                ch_idx += 1
-                chapters_this_session += 1
-                ch_blocks = []
-                last_capture = None
-                current_chapter = new_chapter
-                page_num = 0
-                stale = 0
-                await capture_current_page()
-                if is_last:
-                    reached_end = True
-                    # 再存这最后一章
-                    break
-                continue
+        current, rects = await capture()
+        if pages and can_resume(pages, current):
+            print(f"  已核对断点，继续第 {len(pages)} 屏")
+        else:
+            if goto_first or pages:
+                if not await goto_first_chapter(page, catalog_path):
+                    await ctx.close()
+                    return book_title, book_author, 0, 0, start_idx, False
+                catalog = read_json(catalog_path, [])
+                current, rects = await capture()
+            pages = []
+            if current[1]:
+                pages.append(current)
+                write_json(checkpoint, pages)
 
-            got_new = await capture_current_page()
-            if not got_new:
+        # A newly visible canvas may have been painted behind the cover.
+        # Browser clears invalidate its text; keyboard events do not.
+        stale = 0
+        while not await at_book_end(page):
+            await page.keyboard.press("ArrowRight")
+            await asyncio.sleep(1)
+            candidate, new_rects = await capture()
+            if (not candidate[1] or (new_rects == rects and
+                    [b for b in candidate[1] if b['type'] == 'img'] ==
+                    [b for b in current[1] if b['type'] == 'img'])):
                 stale += 1
                 if stale >= 10:
-                    n, imgs = save_chapter(current_chapter, ch_blocks, ch_idx, md_dir, raw_dir)
-                    total_chars += n; total_imgs += len(imgs)
-                    note = f" +{len(imgs)}图" if imgs else ""
-                    if last_cat_title and current_chapter == last_cat_title:
-                        reached_end = True; note += " [全书末尾]"
-                    print(f"  [{ch_idx:4d}] {current_chapter[:32]:32s} {n:6d}字 ({page_num}页){note}")
                     break
-            else:
-                stale = 0
-            page_num += 1
+                continue
+            stale = 0
+            current, rects = candidate, new_rects
+            pages.append(current)
+            write_json(checkpoint, pages)
+            if len(pages) % 10 == 0:
+                print(f"  第 {len(pages)} 屏：{current[0]}")
 
-        # reached_end 时把最后一章存下
-        if reached_end and ch_blocks:
-            n, imgs = save_chapter(current_chapter, ch_blocks, ch_idx, md_dir, raw_dir)
-            if n or imgs:
-                total_chars += n; total_imgs += len(imgs)
-                print(f"  [{ch_idx:4d}] {current_chapter[:32]:32s} {n:6d}字 [末章]")
-                chapters_this_session += 1
+        reached_end = bool(pages and await at_book_end(page))
+        await ctx.close()
+        if not reached_end:
+            return book_title, book_author, 0, 0, start_idx, False
 
-        await page.close(); await ctx.close()
-        return book_title, book_author, chapters_this_session, total_chars, ch_idx, reached_end
+        chapters = split_chapters(pages, catalog)
+        total_chars = 0
+        for idx, (title, blocks) in enumerate(chapters, 1):
+            n, imgs = save_chapter(title, blocks, idx, md_dir, raw_dir)
+            print(f"  [{idx:4d}] {title[:32]} {n}字 {len(imgs)}图")
+            total_chars += n
+        return book_title, book_author, len(chapters), total_chars, len(chapters), bool(chapters)
 
 
-def download_all_images(raw_dir, img_dir):
+def download_all_images(raw_dir, img_dir, chapter_count=None):
     os.makedirs(img_dir, exist_ok=True)
+    allowed = {f"{i:04d}.json" for i in range(1, (chapter_count or 0) + 1)}
     tasks = []
     for jf in sorted(os.listdir(raw_dir)):
-        if jf.endswith(".json"):
+        if jf.endswith(".json") and (chapter_count is None or jf in allowed):
             with open(os.path.join(raw_dir, jf), encoding="utf-8") as source:
                 images = json.load(source).get("images", [])
             for img in images:
@@ -559,38 +598,21 @@ async def main(book_id):
 
     catalog_path = os.path.join(book_dir, "_catalog.json")
     book_title = book_author = ""
-    session = 0
-    while True:
-        session += 1
-        last_title, last_idx = get_last_chapter_title(md_dir)
-        start_idx = last_idx + 1 if last_idx > 0 else 1
-        print(f"\n--- 会话 {session} ---")
-        print(f"  上次: {last_title or '(无)'}, 编号: {last_idx}")
-        goto_first = (session == 1 and last_idx == 0)
-        title, author, added, chars_added, end_idx, reached_end = await run_session(
-            book_id, md_dir, raw_dir, start_idx,
-            goto_first=goto_first, catalog_path=catalog_path)
-        if title: book_title = title
-        if author: book_author = author
-        print(f"\n  本次: +{added} 章, +{chars_added:,} 字")
-        if reached_end:
-            print("\n  ✅ 已到全书最后一章，导出完成。"); break
-        if added == 0:
-            print("\n  ⚠️  导出未完成：未确认到达书末且本次没有完整章节。")
-            print(f"  已保留章节片段和原始记录：{book_dir}")
-            print("  请检查阅读器状态后重试；本次不生成或覆盖全书合并文件。")
-            return 1
-        print("  3 秒后自动重开继续..."); await asyncio.sleep(3)
+    checkpoint = os.path.join(book_dir, "_partial.json")
+    book_title, book_author, added, chars_added, end_idx, reached_end = await run_session(
+        book_id, md_dir, raw_dir, 1, goto_first=True, catalog_path=catalog_path)
+    if not reached_end or not added:
+        print(f"  ⚠️  导出未完成，未确认书末。断点位置：{checkpoint}")
+        return 1
 
-    download_all_images(raw_dir, img_dir)
-
-    total_files = sorted(f for f in os.listdir(md_dir) if f.endswith(".md"))
+    download_all_images(raw_dir, img_dir, end_idx)
+    total_files = [f"{i:04d}.md" for i in range(1, end_idx + 1)]
     img_count = len([f for f in os.listdir(img_dir) if not f.startswith(".")])
     if not book_title: book_title = book_id
     safe = re.sub(r'[<>:"/\\|?*]', '_', book_title)
     merged = os.path.join("output", f"{safe}.md")
     merged_image_prefix = os.path.relpath(img_dir, os.path.dirname(merged)).replace(os.sep, "/")
-    with open(merged, "w", encoding="utf-8") as out:
+    with open(merged + ".tmp", "w", encoding="utf-8") as out:
         out.write(f"# {book_title}\n\n**{book_author}**\n\n---\n\n")
         for fn in total_files:
             with open(os.path.join(md_dir, fn), encoding="utf-8") as chapter_file:
@@ -603,6 +625,9 @@ async def main(book_id):
             )
             out.write(body)
             out.write("\n\n---\n\n")
+    os.replace(merged + ".tmp", merged)
+    if os.path.exists(checkpoint):
+        os.remove(checkpoint)
     print(f"\n{'=' * 60}")
     print(f"  ✅ 全书导出完成!  📖 {book_title} — {book_author}")
     print(f"  📄 {len(total_files)} 章, {os.path.getsize(merged):,} bytes,  🖼 {img_count} 张图")
@@ -612,6 +637,7 @@ async def main(book_id):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) < 2:
         print("用法: python export_precise.py <book_url_or_id>"); sys.exit(1)
     raw = sys.argv[1].strip().rstrip("/")

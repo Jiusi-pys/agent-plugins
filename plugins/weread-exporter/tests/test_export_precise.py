@@ -10,6 +10,8 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -30,6 +32,11 @@ let position = 0;
 let previous = START_PREVIOUS;
 const title = document.querySelector('.renderTargetPageInfo_header_chapterTitle');
 function draw() {
+  if (position === 1) {
+    const end = document.createElement('button');
+    end.textContent = '标记读完';
+    document.body.appendChild(end);
+  }
   title.textContent = previous ? '之前章节' : '样本章节';
   const ctx = document.querySelector('canvas').getContext('2d');
   ctx.clearRect(0, 0, 500, 700);
@@ -48,6 +55,15 @@ REPAINT_FIRST
 
 
 class CanvasCaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cover_reveals_prepainted_canvas_without_redraw(self):
+        await self.check_first_screen(repaint=False, cover=True)
+
+    async def test_resume_from_saved_first_page_does_not_repeat_it(self):
+        await self.check_first_screen(repaint=False, resume=True)
+
+    async def test_stall_in_last_chapter_is_not_completion(self):
+        await self.check_first_screen(repaint=False, stall=True)
+
     async def test_real_turn_retains_image_only_and_identical_pages(self):
         for middle in ('', '首屏正文。'):
             with self.subTest(middle=middle):
@@ -65,7 +81,7 @@ class CanvasCaptureTests(unittest.IsolatedAsyncioTestCase):
     async def test_auxiliary_canvas_does_not_hide_first_spread(self):
         await self.check_first_screen(repaint=False, auxiliary=True)
 
-    async def check_first_screen(self, *, repaint, auxiliary=False, images=False, middle=None):
+    async def check_first_screen(self, *, repaint, auxiliary=False, images=False, middle=None, stall=False, cover=False, resume=False):
         exporter = load_exporter()
         real_sleep = asyncio.sleep
 
@@ -84,6 +100,20 @@ class CanvasCaptureTests(unittest.IsolatedAsyncioTestCase):
                         catalog.write_text(json.dumps(['样本章节'], ensure_ascii=False), encoding='utf-8')
                         html = (READER_HTML.replace('START_PREVIOUS', str(start_previous).lower())
                                 .replace('REPAINT_FIRST', 'draw();' if repaint else ''))
+                        if resume:
+                            checkpoint = [['样本章节', [{'type': 'text', 'text': '首屏正文。'}]]]
+                            exporter.write_json(root / '_partial.json', checkpoint)
+                        if cover:
+                            html = html.replace('<canvas ', '<canvas hidden ')
+                            html = html.replace("if (event.key === 'ArrowRight'", """
+                                const canvas = document.querySelector('canvas');
+                                if (event.key === 'ArrowRight' && canvas.hidden) {
+                                    canvas.hidden = false;
+                                    return;
+                                }
+                                if (event.key === 'ArrowRight'""")
+                        if stall:
+                            html = html.replace('position === 0', 'false')
                         if images:
                             html = html.replace('<script>', '<img class="wr_readerImage" '
                                 'src="https://res.weread.qq.com/wrepub/shared.png" '
@@ -91,6 +121,7 @@ class CanvasCaptureTests(unittest.IsolatedAsyncioTestCase):
                         if middle is not None:
                             html = html.replace("(position ? '第二页正文。' : '首屏正文。')",
                                 f"['首屏正文。', {json.dumps(middle)}, '末页正文。'][position]")
+                            html = html.replace("position === 1", "position === 2")
                             html = html.replace("position === 0", "position < 2")
                             html = html.replace('position = 1; draw();', 'position += 1; draw();')
                             html = html.replace('  const ctx =',
@@ -138,7 +169,16 @@ class CanvasCaptureTests(unittest.IsolatedAsyncioTestCase):
                             result = await exporter.run_session('local-sample', str(md_dir), str(raw_dir),
                                                                 1, goto_first=goto_first,
                                                                 catalog_path=str(catalog))
+                        if stall:
+                            self.assertFalse(result[-1])
+                            self.assertFalse(list(md_dir.glob('*.md')))
+                            saved = exporter.read_json(root / '_partial.json', [])
+                            self.assertEqual(len(saved), 1)
+                            self.assertEqual(saved[0][1][0]['text'], '首屏正文。')
+                            continue
                         self.assertTrue(result[-1])
+                        if not auxiliary and middle is None:
+                            self.assertEqual(result[3], len('首屏正文。第二页正文。'))
                         body = (md_dir / '0001.md').read_text(encoding='utf-8')
                         if middle is not None:
                             self.assertEqual(body.count('![图]('), 2)
@@ -201,6 +241,50 @@ class ContentPreservationTests(unittest.IsolatedAsyncioTestCase):
         images = [image, dict(image), {**image, 'top': 300}]
         blocks = exporter.build_page_blocks([], images, [])
         self.assertEqual(len(blocks), 2)
+
+
+class BoundaryTests(unittest.IsolatedAsyncioTestCase):
+    def test_cross_spread_and_wrapped_heading(self):
+        e = load_exporter()
+        def lines(*values):
+            return [dict(type='text', text=v) for v in values]
+        catalog = ['扉页', '版权信息', '序章 开始', '第一章 正文', '1. 小节']
+        pages = [('版权信息', lines('版权信息', '作者', '序章', '开始', '序文')),
+                 ('序章 开始', lines('末句。', '第一章正文', '首句。')),
+                 ('第一章 正文', lines('1.小节', '末页。'))]
+        self.assertEqual(e.split_chapters(pages, catalog), [
+            ('版权信息', lines('作者')), ('序章 开始', lines('序文','末句。')),
+            ('第一章 正文', lines('首句。','1.小节','末页。'))])
+
+    async def test_failed_navigation_does_not_claim_success(self):
+        e = load_exporter()
+        page = SimpleNamespace(click=AsyncMock(side_effect=TimeoutError('hidden')))
+        with patch.object(e, 'print', create=True) as log:
+            self.assertFalse(await e.goto_first_chapter(page))
+            self.assertNotIn('已跳到', str(log.call_args_list))
+
+    def test_resume_requires_unique_identical_anchor(self):
+        e = load_exporter()
+        a, b = ['chapter', [dict(type='text',text='a')]], ['chapter', [dict(type='text',text='b')]]
+        self.assertTrue(e.can_resume([a,b],b))
+        self.assertFalse(e.can_resume([a,b],a))
+        self.assertFalse(e.can_resume([b,b],b))
+
+
+    def test_downloader_reads_utf8_and_prints_to_redirected_gbk(self):
+        script = Path(__file__).resolve().parents[1] / 'scripts' / 'download_images.py'
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / 'output' / 'book' / 'raw'
+            raw.mkdir(parents=True)
+            (raw / '0001.json').write_text('{"title":"序章 汉武帝出生前的世界","images":[]}', encoding='utf-8')
+            run = subprocess.run([sys.executable, '-X', 'utf8=0', str(script), 'book'],
+                                 cwd=tmp, capture_output=True, env=dict(os.environ, PYTHONIOENCODING='gbk'))
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn('完成', run.stdout.decode('utf-8'))
+
+    def test_progress_text_is_not_a_heading(self):
+        e = load_exporter()
+        self.assertEqual(e.clean_title('第九章当前读到 30%+书签'), '第九章')
 
 
 class IncompleteExportTests(unittest.IsolatedAsyncioTestCase):
@@ -366,7 +450,12 @@ class ExportFileTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(exporter, 'open', side_effect=local_open, create=True), \
                  patch.object(exporter, 'print', create=True), \
                  patch.object(exporter.urllib.request, 'urlopen', side_effect=lambda *_args, **_kwargs: io.BytesIO(b'fixture-image' * 100)):
+                old = Path('output/local-book/chapters/0002.md')
+                old.parent.mkdir(parents=True)
+                if legacy_links:
+                    old.write_text('stale duplicate', encoding='utf-8')
                 await exporter.main(book_id)
+                self.assertNotIn('stale duplicate', Path(f'output/{title}.md').read_text(encoding='utf-8'))
                 if legacy_links:
                     chapter_path = Path('output/local-book/chapters/0001.md')
                     chapter_path.write_text(chapter_path.read_text(encoding='utf-8').replace('../images/', 'images/'), encoding='utf-8')
