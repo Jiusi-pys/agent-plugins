@@ -18,6 +18,62 @@ spec.loader.exec_module(v)
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_invalid_native_files_fail_before_network(self):
+        settings = v.Settings(home=self.base, codes=self.base)
+        for path in [settings.cat, settings.whisper, settings.llama, settings.whisper_model, settings.llama_model]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture')
+        with self.assertRaisesRegex(v.WorkflowError, 'invalid local dependencies') as error:
+            v.check_dependencies(settings)
+        self.assertIn('whisper-cli.exe', str(error.exception))
+        self.assertIn('llama-server.exe', str(error.exception))
+        config = self.base / 'runtime.json'
+        config.write_text(json.dumps({'whisper': 'relative.exe'}))
+        with self.assertRaises(v.WorkflowError):
+            v.Settings(home=self.base)
+        config.write_text(json.dumps({'whisper': str(self.base / 'custom.exe')}))
+        self.assertEqual(v.Settings(home=self.base).whisper, self.base / 'custom.exe')
+
+    def test_audio_coverage(self):
+        path = self.base / 'audio.wav'
+        segment = {'text': '开头', 'offsets': {'from': 0, 'to': 1000}}
+        for active in [False, True]:
+            with v.wave.open(str(path), 'wb') as wav:
+                wav.setparams((1, 2, 16000, 0, 'NONE', ''))
+                wav.writeframes(bytes(16000 * 2 * 4))
+                wav.writeframes((b'\x00\x10\x00\xf0' if active else bytes(4)) * 16000)
+            if active:
+                with self.assertRaisesRegex(v.WorkflowError, 'Untranscribed'):
+                    v.validate_coverage(path, [segment], '开头')
+            else:
+                self.assertEqual(v.validate_coverage(path, [segment], '开头'), 1)
+        tail = {'text': '结尾', 'offsets': {'from': 4000, 'to': 6000}}
+        self.assertEqual(v.validate_coverage(path, [segment, tail], '开头\n结尾'), 6)
+        with self.assertRaisesRegex(v.WorkflowError, 'TXT'):
+            v.validate_coverage(path, [segment, tail], '开头')
+        with self.assertRaisesRegex(v.WorkflowError, 'timing'):
+            v.validate_coverage(path, [tail, segment], '结尾开头')
+        with self.assertRaisesRegex(v.WorkflowError, 'Untranscribed'):
+            v.validate_coverage(path, [segment, dict(tail, offsets={'from': 5900, 'to': 6000})], '开头结尾')
+
+    def test_decoder_loop_is_not_accepted_as_coverage(self):
+        path = self.base / 'loop.wav'
+        with v.wave.open(str(path), 'wb') as wav:
+            wav.setparams((1, 2, 16000, 0, 'NONE', ''))
+            wav.writeframes(bytes(16000 * 2 * 8))
+        phrase = '同一句内容不断重复'
+        segments = [{'text': phrase, 'offsets': {'from': i * 1000, 'to': (i + 1) * 1000}}
+                    for i in range(8)]
+        with self.assertRaisesRegex(v.WorkflowError, 'Repeated'):
+            v.validate_coverage(path, segments, phrase * 8)
+
+    def test_bili_track(self):
+        track = '/upgcxcode/49/14/44507531449/44507531449-1-30216.m4s'
+        url = 'https://example.bilivideo.com' + track
+        self.assertEqual(v.bili_audio_track({'url': url + '?x=1'}), track)
+        self.assertIsNone(v.bili_audio_track({'url': url.replace('30216', '100022')}))
+        self.assertIsNone(v.bili_audio_track({'url': url.replace('bilivideo.com', 'example.org')}))
+
     def test_runtime_paths_can_be_configured_without_editing_plugin(self):
         with patch.dict(os.environ, {'VIDEO_TEXT_EXTRACT_HOME': str(self.base / 'private'),
                                     'VIDEO_TEXT_EXTRACT_CODES': str(self.base / 'native')}):

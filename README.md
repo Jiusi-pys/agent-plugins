@@ -12,7 +12,7 @@ The Codex catalog is [`.agents/plugins/marketplace.json`](.agents/plugins/market
 
 | Plugin | Purpose |
 | --- | --- |
-| [video-text-extract](plugins/video-text-extract/README.md) | Windows video-link speech extraction with local Whisper large-v3, Qwen 27B and Luna review; title-named TXT and intermediate cleanup |
+| [video-text-extract](plugins/video-text-extract/README.md) | Speech transcription and Chinese hard subtitles with Qwen correction, Luna review and searchable map labels |
 | [fenbi-exporter](plugins/fenbi-exporter/README.md) | Download Fenbi course attachments and export exercise records with local images, uncertainty marks, favorites, and version snapshots |
 | [agentic-review](plugins/agentic-review/README.md) | Risk-tiered code and design review with structured reviewer and critic disagreement |
 | [epub-editor](plugins/epub-editor/README.md) | Bidirectional TXT, EPUB, MOBI, HTML, Markdown, AZW3, DOCX, RTF, FB2, and ODT conversion; EPUB metadata, word counts, navigation, figure captions, superscript note references, and cover editing |
@@ -75,11 +75,13 @@ Source snapshots and version checks make the work traceable; they do not prove t
 
 See the [plugin README](plugins/book-translator/README.md), [Classical Chinese skill](plugins/book-translator/skills/classical-translate/SKILL.md), and [live research and selection workflow](plugins/book-translator/skills/classical-translate/references/live-research.md) for the full contract.
 
-## Video-link speech extraction
+## Video transcription and Chinese subtitle OCR
 
-`video-text-extract` 0.1.0 runs cat-catch → FFmpeg → Whisper large-v3 → local Qwen 27B → one independent `gpt-6-luna / max` reviewer. It preserves meaning, numbers, negation and uncertainty while fixing recognition errors and removing obvious fillers/repetition. The final UTF-8 TXT uses the video title; intermediate media, drafts and logs are deleted, with brief error records retained for failed jobs.
+`video-text-extract` 0.3.0 extracts spoken narration with Whisper large-v3 or reads Chinese hard subtitles with PP-OCRv5. Both workflows use local Qwen 27B correction followed by independent Luna review. For OCR, the reviewer can compare each line with a numbered crop of its source frame.
 
-This workflow requires Windows, the validated RX 7900 XTX / Vulkan0 runtime, existing native tools and model files, and Codex sub-agent support. Tool and private output directories are configurable; no personal paths, weights, account state or test video are packaged. Automatic title retrieval can fail on restricted pages and must be reported; a verified title can be supplied explicitly. See the [setup, cleanup contract and actual validation limits](plugins/video-text-extract/README.md).
+On Windows with an RX 7900 XTX, use a local video or a public Bilibili link for OCR. Export TXT, SRT and a JSON audit trail. Add `--map-labels` for a searchable offline HTML index of dates, places and military units. Use `--ocr-only` to skip both review stages and keep local video processing on the machine.
+
+The default workflow pauses at `review_ready` until Codex submits a review. See the [plugin guide](plugins/video-text-extract/README.md) for setup, PowerShell examples, privacy considerations and verification limits.
 
 ## Fenbi course materials and exercise history
 

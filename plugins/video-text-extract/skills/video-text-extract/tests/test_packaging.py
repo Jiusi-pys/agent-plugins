@@ -26,7 +26,10 @@ class PackagingTests(unittest.TestCase):
             for reference in re.findall(r'\]\((references/[^)]+)\)', source):
                 path = document.parent / reference
                 self.assertTrue(path.is_file(), reference)
-        for relative in ['scripts/video_extract.py', 'scripts/video_title.mjs',
+        for relative in ['scripts/video_extract.py', 'scripts/video_title.mjs', 'scripts/playback_audio.mjs',
+                         'scripts/video_ocr.py', 'scripts/setup_ocr.py', 'scripts/map_ocr.py',
+                         'scripts/map_index.html',
+                         'scripts/ocr_review.py', 'references/ocr-review.md',
                          'agents/openai.yaml', 'references/final-review.md']:
             self.assertTrue((SKILL / relative).is_file(), relative)
         for path in SKILL.rglob('*'):

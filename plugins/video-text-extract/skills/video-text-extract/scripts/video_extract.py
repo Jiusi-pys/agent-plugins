@@ -29,6 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 
 VERSION = 1
 JOB_PATTERN = re.compile(r'job-[0-9a-f]{32}\Z')
@@ -101,25 +102,33 @@ class Settings:
     codes: Path = field(default_factory=lambda: Path(os.environ.get(
         'VIDEO_TEXT_EXTRACT_CODES', str(Path.home() / 'Documents' / 'codes'))))
 
+    def __post_init__(self):
+        config = self.home / 'runtime.json'
+        self.paths = read_json(config) if config.is_file() else {}
+        if not isinstance(self.paths, dict) or any(
+                k not in {'whisper', 'whisper_model', 'llama', 'llama_model'}
+                or not isinstance(v, str) or not Path(v).is_absolute() for k, v in self.paths.items()):
+            raise WorkflowError('runtime.json requires absolute native tool and model paths')
+
     @property
     def work_root(self):
         return self.home / '.work'
 
     @property
     def whisper(self):
-        return self.codes / 'whisper.cpp/build-vulkan/bin/Release/whisper-cli.exe'
+        return Path(self.paths.get('whisper', self.codes / 'whisper.cpp/build-vulkan/bin/Release/whisper-cli.exe'))
 
     @property
     def whisper_model(self):
-        return self.codes / 'whisper.cpp/models/ggml-large-v3.bin'
+        return Path(self.paths.get('whisper_model', self.codes / 'whisper.cpp/models/ggml-large-v3.bin'))
 
     @property
     def llama(self):
-        return self.codes / 'llama.cpp/build-vulkan/bin/Release/llama-server.exe'
+        return Path(self.paths.get('llama', self.codes / 'llama.cpp/build-vulkan/bin/Release/llama-server.exe'))
 
     @property
     def llama_model(self):
-        return self.codes / 'llama.cpp/models/Qwen3.8-27B-Q4_K_M.gguf'
+        return Path(self.paths.get('llama_model', self.codes / 'llama.cpp/models/Qwen3.8-27B-Q4_K_M.gguf'))
 
     @property
     def cat(self):
@@ -495,6 +504,8 @@ def parse_correction(response: dict, text: str):
 
 
 def validate_review(job: dict, review: dict):
+    if not isinstance(review, dict):
+        raise WorkflowError('Expected a JSON review object')
     if review.get('model') != 'gpt-6-luna' or review.get('reasoning_effort') != 'max':
         raise WorkflowError('Final review must identify gpt-6-luna / max')
     expected = job.get('chunks', [])
@@ -508,6 +519,8 @@ def validate_review(job: dict, review: dict):
         index[chunk['id']] = chunk
     if set(index) != {chunk['id'] for chunk in expected}:
         raise WorkflowError('Final review chunk IDs do not match')
+    if job.get('mode') == 'ocr' and review.get('job_id') != job['id']:
+        raise WorkflowError('OCR review belongs to another job')
     pieces = []
     for source in expected:
         chunk = index[source['id']]
@@ -520,6 +533,9 @@ def validate_review(job: dict, review: dict):
             raise WorkflowError('Final review contains empty or invalid text')
         if len(text.strip()) < len(source['corrected'].strip()) * .55:
             raise WorkflowError('Final review appears abridged; review the chunk again')
+        if job.get('mode') == 'ocr':
+            from ocr_review import validate_line
+            validate_line(source, chunk)
         pieces.append(text.strip())
     return '\n\n'.join(pieces) + '\n'
 
@@ -572,6 +588,18 @@ def wait_file(job: Job, name: str, timeout: float, runner: ProcessRunner):
     return read_json(job.path / name)
 
 
+def bili_audio_track(resource):
+    url = urllib.parse.urlsplit(resource['url'])
+    if (url.scheme == 'https' and (url.hostname or '').endswith(('.bilivideo.com', '.akamaized.net'))
+            and re.fullmatch(r'/upgcxcode/[\d/]+/\d+-\d+-302\d\d\.m4s', url.path)):
+        return url.path
+
+
+def bili_page(url):
+    page = urllib.parse.urlsplit(url)
+    return page.hostname in {'www.bilibili.com', 'bilibili.com'} and page.path.startswith('/video/')
+
+
 def capture(job: Job, args, runner: ProcessRunner):
     validate_url(args.url)
     suffix = Path(urllib.parse.urlsplit(args.url).path).suffix.lower()
@@ -586,6 +614,9 @@ def capture(job: Job, args, runner: ProcessRunner):
             command += ['--storage-state', str(args.storage_state)]
         if args.cookies:
             command += ['--cookies', str(args.cookies)]
+        if bili_page(args.url) and not args.click and args.wait == 15:
+            # Allow the delayed player to initialize without clicking a login overlay.
+            command[command.index('--wait') + 1] = '35'
         for selector in args.click:
             command += ['--click', selector]
         data = json.loads(runner.run(command, job.path / 'capture.stdout', 180))
@@ -601,6 +632,11 @@ def capture(job: Job, args, runner: ProcessRunner):
         selection = (args.resource_id, args.audio_id)
     else:
         selection = automatic_selection(resources)
+        if bili_page(args.url):
+            tracks = {bili_audio_track(r): r['id'] for r in resources if bili_audio_track(r)}
+            # Repeated CDN responses for the same audio representation are equivalent.
+            if len(tracks) == 1:
+                selection = next(iter(tracks.values())), None
     if selection is None:
         job.update(state='awaiting_selection')
         candidates = [{k: r.get(k) for k in ('id', 'category', 'size', 'filename', 'mimeType')} |
@@ -632,56 +668,83 @@ def capture(job: Job, args, runner: ProcessRunner):
 
 def probe(path: Path, job: Job, runner: ProcessRunner, name='probe'):
     return json.loads(runner.run(['ffprobe', '-v', 'error', '-show_entries',
-                                 'format=duration:stream=codec_type,codec_name,sample_rate,channels', '-of', 'json', str(path)],
+                                 'format=duration:stream=codec_type,codec_name,sample_rate,channels,duration', '-of', 'json', str(path)],
                                 job.path / (name + '.json'), 60))
 
 
 def extract_audio(job: Job, args, runner: ProcessRunner, selected: dict, audio: dict | None):
-    sources = []
-    for number, resource in enumerate([selected] + ([audio] if audio else [])):
-        suffix = Path(urllib.parse.urlsplit(resource['url']).path).suffix.lower()
-        if suffix not in MEDIA_EXTENSIONS or suffix in {'.m3u8', '.m3u', '.mpd'}:
-            suffix = '.mkv'
-        source = job.path / ('source-' + str(number) + suffix)
-        command = ['node', str(job.settings.cat), 'download', '--from', str(job.path / 'capture.json'),
-                   '--id', str(resource['id']), '-o', str(source)]
-        if args.duration:
-            command += ['--duration', str(args.duration)]
-        runner.run(command, job.path / ('download-' + str(number) + '.log'))
-        if not source.is_file() or source.stat().st_size == 0:
-            raise WorkflowError('Download produced an empty media file')
-        sources.append(source)
-    if audio:
-        validate_audio_probe(probe(sources[1], job, runner, 'companion-probe'))
-        merged = job.path / 'video.mkv'
-        runner.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-n',
-                    '-i', str(sources[0]), '-i', str(sources[1]), '-map', '0:v:0', '-map', '1:a:0',
-                    '-c', 'copy', '-shortest', str(merged)], job.path / 'merge.log')
-        sources.append(merged)
-        source = merged
+    resource = audio or selected
+    suffix = Path(urllib.parse.urlsplit(resource['url']).path).suffix.lower()
+    if suffix not in MEDIA_EXTENSIONS or suffix in {'.m3u8', '.m3u', '.mpd'}:
+        suffix = '.mkv'
+    source = job.path / ('source-0' + suffix)
+    command = ['node', str(job.settings.cat), 'download', '--from', str(job.path / 'capture.json'),
+               '--id', str(resource['id']), '-o', str(source)]
+    if args.duration:
+        command += ['--duration', str(args.duration)]
+    player_duration = None
+    try:
+        runner.run(command, job.path / 'download-0.log')
+    except WorkflowError as exc:
+        runner.check_cancel()
+        track = bili_audio_track(resource)
+        if (not track or not bili_page(args.url) or args.cookies or args.storage_state
+                or not re.search(r'HTTP (403|567)\b', str(exc))):
+            raise
+        emit('playback_fallback', detail='Collecting audio delivered during public playback')
+        helper = Path(__file__).with_name('playback_audio.mjs')
+        playback = json.loads(runner.run(['node', str(helper), str(job.settings.cat), args.url,
+                                          track, str(source)], job.path / 'playback.log', 3600))
+        player_duration = float(playback['duration'])
+        if source.stat().st_size != playback['bytes']:
+            raise WorkflowError('Incomplete playback audio file')
+    if not source.is_file() or source.stat().st_size == 0:
+        raise WorkflowError('Download produced an empty media file')
+    info = probe(source, job, runner)
+    validate_audio_probe(info)
+    stream = next(t for t in info['streams'] if t['codec_type'] == 'audio')
+    if stream.get('duration'):
+        expected = float(stream['duration'])
+    elif any(t.get('codec_type') == 'video' for t in info['streams']):
+        # Matroska format duration may reflect a much longer video stream.
+        packets = runner.run(['ffprobe', '-v', 'error', '-select_streams', 'a:0',
+                              '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0',
+                              str(source)], job.path / 'audio-packets.log', 300)
+        # Packet durations may be rounded to whole milliseconds. Only use the last one.
+        rows = [line.split(',') for line in packets.splitlines() if line.strip()]
+        try:
+            expected = float(rows[-1][0]) - float(rows[0][0]) + float(rows[-1][1])
+        except (ValueError, IndexError) as exc:
+            raise WorkflowError('Cannot verify audio packet timestamps') from exc
     else:
-        source = sources[0]
-    validate_audio_probe(probe(source, job, runner))
+        expected = float(info['format']['duration'])
+    if player_duration and abs(expected - player_duration) > 1:
+        raise WorkflowError('Playback audio duration differs from player duration')
+    if args.duration:
+        expected = min(expected, args.duration)
     wav = job.path / 'audio.wav'
     command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-n', '-i', str(source),
                '-map', '0:a:0', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le']
     if args.duration:
         command += ['-t', str(args.duration)]
     runner.run(command + [str(wav)], job.path / 'ffmpeg.log')
-    validate_audio_probe(probe(wav, job, runner, 'audio-probe'), wav=True)
-    for source in sources:
-        source.unlink()
+    result = probe(wav, job, runner, 'audio-probe')
+    validate_audio_probe(result, wav=True)
+    actual = float(result['format']['duration'])
+    if not math.isfinite(expected) or abs(actual - expected) > 0.5:
+        raise WorkflowError(f'Audio duration mismatch: expected {expected:.3f}s, got {actual:.3f}s')
+    source.unlink()
     # These files may contain session credentials; no reviewer receives them.
     for path in job.path.glob('capture*'):
         if path.is_file():
             path.unlink()
     job.update(state='audio_ready')
-    emit('audio_ready', media_deleted=True)
+    emit('audio_ready', media_deleted=True, duration=actual, player_duration=player_duration)
     return wav
 
 
-def physical_gpu_free(job: Job, runner: ProcessRunner):
-    """Measure adapter-wide dedicated usage, rather than a new process budget."""
+def gpu_adapter():
+    """Return the DXGI ordinal and description for the discrete GPU."""
     class Luid(ctypes.Structure):
         _fields_ = [('low', wintypes.DWORD), ('high', wintypes.LONG)]
 
@@ -721,6 +784,11 @@ def physical_gpu_free(job: Job, runner: ProcessRunner):
         method(factory, 2, wintypes.ULONG)(factory)
     if selected is None:
         raise WorkflowError('Cannot identify the RX 7900 XTX physical adapter')
+    return index, selected
+
+
+def physical_gpu_free(job: Job, runner: ProcessRunner):
+    _, selected = gpu_adapter()
     luid = f'luid_0x{selected.luid.high & 0xffffffff:08x}_0x{selected.luid.low:08x}_phys_0'
     query = ("Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory -ErrorAction Stop | "
              f"Where-Object {{$_.Name -eq '{luid}'}} | Select-Object DedicatedUsage | ConvertTo-Json -Compress")
@@ -757,10 +825,14 @@ def wait_gpu(job: Job, runner: ProcessRunner, minimum: int, timeout=300):
         time.sleep(5)
 
 
-@contextmanager
 def gpu_lock(job: Job, runner: ProcessRunner):
+    return runtime_gpu_lock(job.settings, runner)
+
+
+@contextmanager
+def runtime_gpu_lock(settings: Settings, runner: ProcessRunner):
     deadline = time.monotonic() + 300
-    lock = FileLock(job.settings.home / '.gpu.lock')
+    lock = FileLock(settings.home / '.gpu.lock')
     while True:
         try:
             lock.__enter__()
@@ -776,19 +848,73 @@ def gpu_lock(job: Job, runner: ProcessRunner):
         lock.__exit__(None, None, None)
 
 
+def validate_coverage(audio: Path, segments: list, raw: str):
+    # whisper.cpp JSON offsets are milliseconds. Ignore whitespace added by TXT formatting.
+    if ''.join(raw.split()) != ''.join(''.join(s['text'].split()) for s in segments):
+        raise WorkflowError('Whisper TXT does not match timed segments')
+    with wave.open(str(audio), 'rb') as wav:
+        rate = wav.getframerate()
+        duration = wav.getnframes() / rate
+        cursor = 0.0
+
+        def check_gap(start, end):
+            if end - start < 3:
+                return
+            # Ignore boundary jitter. Flag sustained energy, including music, for review.
+            wav.setpos(int((start + .5) * rate))
+            active = 0
+            for _ in range(int((end - start - 1) * 10)):
+                samples = memoryview(wav.readframes(rate // 10)).cast('h')
+                if samples and sum(n * n for n in samples) > len(samples) * 104 ** 2:
+                    active += 1
+                if active >= 8:
+                    raise WorkflowError(f'Untranscribed sound at {start:.1f}-{end:.1f}s; check coverage')
+
+        previous, repetitions = '', 0
+        for segment in segments:
+            if not segment['text'].strip():
+                continue
+            phrase = segment['text'].strip()
+            repetitions = repetitions + 1 if phrase == previous else 1
+            previous = phrase
+            if repetitions >= 8 and len(phrase) >= 6:
+                raise WorkflowError('Repeated Whisper output; verify speech versus background music')
+            start, end = (segment['offsets'][key] / 1000 for key in ('from', 'to'))
+            if not (0 <= start < end <= duration + 1 and end >= cursor):
+                raise WorkflowError('Invalid Whisper segment timing')
+            check_gap(cursor, start)
+            cursor = end
+        check_gap(cursor, duration)
+        return cursor
+
+
 def transcribe(job: Job, args, runner: ProcessRunner, audio: Path):
     wait_gpu(job, runner, 8192)
     job.update(state='transcribing')
     emit('transcribing', model='large-v3')
-    runner.run([str(job.settings.whisper), '-m', str(job.settings.whisper_model), '-f', str(audio),
-                '-l', args.language, '-bs', '5', '-bo', '5', '-dev', '0', '-fa', '-otxt', '-ojf', '-osrt',
-                '-of', str(job.path / 'raw')], job.path / 'whisper.log', 3600)
-    raw = (job.path / 'raw.txt').read_text(encoding='utf-8-sig')
-    data = read_json(job.path / 'raw.json')
-    if not raw.strip() or not data.get('transcription') or not (job.path / 'raw.srt').is_file():
-        raise WorkflowError('Whisper did not produce a complete nonempty transcription')
+    for retry in (False, True):
+        prefix = 'retry' if retry else 'raw'
+        runner.run([str(job.settings.whisper), '-m', str(job.settings.whisper_model), '-f', str(audio),
+                    '-l', args.language, '-bs', '5', '-bo', '5', '-dev', '0', '-fa', '-otxt', '-ojf', '-osrt',
+                    *(['-mc', '0'] if retry else []), '-of', str(job.path / prefix)],
+                   job.path / (prefix + '-whisper.log'), 3600)
+        raw = (job.path / (prefix + '.txt')).read_text(encoding='utf-8-sig')
+        data = read_json(job.path / (prefix + '.json'))
+        if not raw.strip() or not data.get('transcription') or not (job.path / (prefix + '.srt')).is_file():
+            raise WorkflowError('Whisper did not produce a complete nonempty transcription')
+        try:
+            last_end = validate_coverage(audio, data['transcription'], raw)
+        except WorkflowError as exc:
+            if retry:
+                raise
+            emit('transcription_retry', detail=str(exc))
+            continue
+        if retry:
+            for suffix in ('.txt', '.json', '.srt'):
+                (job.path / (prefix + suffix)).replace(job.path / ('raw' + suffix))
+        break
     audio.unlink()
-    emit('transcribed', audio_deleted=True, characters=len(raw))
+    emit('transcribed', audio_deleted=True, characters=len(raw), last_end=last_end)
     return raw
 
 
@@ -839,7 +965,7 @@ class LocalLlama:
             available = physical_gpu_free(self.job, self.runner)
             if available < 3072:
                 raise WorkflowError('Local model would leave less than the 3072 MiB GPU margin')
-            emit('local_model_ready', model='Qwen3.8-27B-Q4_K_M', free_mib=available)
+            emit('local_model_ready', model=self.job.settings.llama_model.stem, free_mib=available)
             return self
         except BaseException:
             self.__exit__(None, None, None)
@@ -850,8 +976,8 @@ class LocalLlama:
             self.runner.stop(self.process)
         self.key_file.unlink(missing_ok=True)
 
-    def correct(self, raw: str, context: str, glossary: str, depth=0):
-        messages = [{'role': 'system', 'content': CORRECTION_SYSTEM},
+    def correct(self, raw: str, context: str, glossary: str, depth=0, *, system=CORRECTION_SYSTEM):
+        messages = [{'role': 'system', 'content': system},
                     {'role': 'user', 'content': f'上下文（不输出）：\n{context}\n术语提示：\n{glossary}\n待纠错文本：\n{raw}'}]
         try:
             template = self.request('/apply-template', {'messages': messages, 'add_generation_prompt': True})
@@ -873,7 +999,7 @@ class LocalLlama:
             results = []
             for index, part in enumerate(parts):
                 nearby = (context[-100:] + ''.join(parts[:index])[-100:])[-200:]
-                results.append(self.correct(part, nearby, glossary, depth + 1))
+                results.append(self.correct(part, nearby, glossary, depth + 1, system=system))
             return ''.join(results)
 
 
@@ -899,14 +1025,28 @@ def local_pipeline(job: Job, args, runner: ProcessRunner):
          final_path=str(final_path(job)), model='gpt-6-luna', reasoning_effort='max')
 
 
-def execute(args, settings: Settings):
-    recover_abandoned(settings)
-    for path in [settings.cat, settings.whisper, settings.whisper_model, settings.llama, settings.llama_model]:
-        if not path.is_file():
-            raise WorkflowError('Missing local dependency: ' + str(path))
-    for name in ['node', 'ffmpeg', 'ffprobe']:
+def check_dependencies(settings: Settings, *, ocr=False):
+    invalid = []
+    deps = [(settings.llama, b'MZ'), (settings.llama_model, b'GGUF')]
+    if not ocr:
+        deps.extend([(settings.cat, b''), (settings.whisper, b'MZ'), (settings.whisper_model, b'lmgg')])
+    for path, magic in deps:
+        if not path.is_file() or path.stat().st_size < (1024 if magic else 1):
+            invalid.append(str(path))
+            continue
+        with path.open('rb') as stream:
+            if stream.read(len(magic)) != magic:
+                invalid.append(str(path))
+    if invalid:
+        raise WorkflowError('Missing or invalid local dependencies: ' + ', '.join(invalid))
+    for name in ([] if ocr else ['node', 'ffmpeg', 'ffprobe']):
         if not shutil.which(name):
             raise WorkflowError('Missing executable on PATH: ' + name)
+
+
+def execute(args, settings: Settings, *, ocr_pipeline=None):
+    recover_abandoned(settings)
+    check_dependencies(settings, ocr=ocr_pipeline is not None)
     with FileLock(settings.home / '.ownership.lock'):
         job = Job.create(settings, args.output_dir)
         active_lock = FileLock(job.path / '.lock')
@@ -914,12 +1054,15 @@ def execute(args, settings: Settings):
     emit('started', job_dir=str(job.path))
     try:
         with ProcessRunner(job.path / '.cancel') as runner:
-            local_pipeline(job, args, runner)
+            finalize = (ocr_pipeline or local_pipeline)(job, args, runner)
             signal_data = wait_file(job, '.review-complete.json', args.review_timeout, runner)
             review_text = (job.path / 'review.json').read_text(encoding='utf-8-sig')
             if digest(review_text) != signal_data.get('review_sha256'):
                 raise WorkflowError('Review changed after acceptance')
-            final = publish(job, validate_review(job.data, json.loads(review_text)))
+            review = json.loads(review_text)
+            text = validate_review(job.data, review)
+            runner.check_cancel()
+            final = finalize(review) if ocr_pipeline else publish(job, text)
             job.update(state='published')
         with FileLock(settings.home / '.ownership.lock'):
             active_lock.__exit__(None, None, None)

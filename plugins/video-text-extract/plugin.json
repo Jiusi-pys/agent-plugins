@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "video-text-extract",
-  "version": "0.1.0",
-  "description": "Extract speech from video links with local Whisper large-v3, Qwen 27B and independent Luna review, publishing title-named TXT and deleting intermediates.",
+  "version": "0.3.0",
+  "description": "Extract speech or Chinese hard subtitles with local Qwen correction and independent Luna review. Export timed captions and searchable map labels with frame evidence.",
   "author": {
     "name": "Jiusi-pys"
   },
@@ -11,15 +11,15 @@
     "com.openai": {
       "interface": {
         "displayName": "视频文本提取",
-        "shortDescription": "视频转文字，双轮纠错并清理临时文件",
-        "longDescription": "使用本机 cat-catch 下载视频，FFmpeg 提取音频，Whisper large-v3 转写与 llama.cpp 27B 纠错，最后由 gpt-6-luna / max 复核，按视频标题输出 TXT 并清理中间文件。",
+        "shortDescription": "本地语音转写与中文字幕识别，导出 TXT 和 SRT",
+        "longDescription": "用 Whisper 转写语音或 PP-OCRv5 识别中文字幕和地图标注。默认由本地 Qwen 27B 纠错、Luna 独立终审。支持纯本地 OCR 初稿、SRT 字幕和可搜索的 HTML 索引。",
         "developerName": "Jiusi-pys",
         "category": "Productivity",
         "capabilities": [
           "Read",
           "Write"
         ],
-        "defaultPrompt": "提取这个视频链接的语音文本，按视频标题保存 TXT，并清理中间文件。"
+        "defaultPrompt": "提取视频中的讲解内容。有旁白时转写语音，字幕讲解时识别画面中文并输出 TXT 和 SRT。"
       }
     }
   }
