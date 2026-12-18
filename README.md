@@ -13,7 +13,7 @@ The Codex catalog is [`.agents/plugins/marketplace.json`](.agents/plugins/market
 | Plugin | Purpose |
 | --- | --- |
 | [video-text-extract](plugins/video-text-extract/README.md) | Speech transcription and Chinese hard subtitles with Qwen correction, Luna review and searchable map labels |
-| [fenbi-exporter](plugins/fenbi-exporter/README.md) | Download Fenbi course attachments and export exercise records with local images, uncertainty marks, favorites, and version snapshots |
+| [fenbi-exporter](plugins/fenbi-exporter/README.md) | Analyze Fenbi attempts, review reasoning, retest and build a vocabulary library |
 | [agentic-review](plugins/agentic-review/README.md) | Risk-tiered code and design review with structured reviewer and critic disagreement |
 | [epub-editor](plugins/epub-editor/README.md) | Bidirectional TXT, EPUB, MOBI, HTML, Markdown, AZW3, DOCX, RTF, FB2, and ODT conversion; EPUB metadata, word counts, navigation, figure captions, superscript note references, and cover editing |
 | [weread-exporter](plugins/weread-exporter/README.md) | Export personally authorized WeRead books to Markdown with inline illustrations |
@@ -83,13 +83,18 @@ On Windows with an RX 7900 XTX, use a local video or a public Bilibili link for 
 
 The default workflow pauses at `review_ready` until Codex submits a review. See the [plugin guide](plugins/video-text-extract/README.md) for setup, PowerShell examples, privacy considerations and verification limits.
 
-## Fenbi course materials and exercise history
+## Fenbi study tools
 
-`fenbi-exporter` 0.1.0 uses Python and Playwright to save accessible course handouts and teaching-assistant notes in their original formats, and export Xingce/Shenlun exercise history as Markdown, JSON, and local images. Uncertainty marks and favorites are separate three-state fields; unknown values and incomplete records remain visible in the result. Runs support date or record-link filters, progress recovery, content reuse, and version snapshots.
+Install `fenbi-exporter@jiusi-agent-plugins` to turn local Fenbi Xingce snapshots into interactive HTML. Version 0.2.0 includes four skills that work independently or share exported JSON.
 
-Install `fenbi-exporter@jiusi-agent-plugins` from the registered repository marketplace. On first use, sign in manually in the dedicated Chromium window; later runs reuse the private local profile. Exports default to `Documents/FenbiExports`. Windows download crashes can be retried with `--fresh-session`, which reuses login state in memory. Videos, automatic answering, and changes to online records are outside its scope.
+| Skill | What you can do |
+|---|---|
+| `analyze` | Compare practice and exam performance by question type, then export a review queue. |
+| `review` | Answer again and record your reasoning before revealing the solution. Confirm the cause of each mistake yourself. |
+| `retest` | Take a timed test, check your score and send missed or starred questions back to review. |
+| `vocabulary` | Compare words across all answer choices and add new contexts to an existing library. |
 
-The [plugin guide](plugins/fenbi-exporter/README.md) covers setup, natural-language use, CLI commands, output layout, and validation limits. Local validation includes 34 automated tests and actual lecture/assistant-note downloads; the separate CI workflow runs account-free tests on Windows and Linux. Browser profiles, signed links, and downloaded user materials are not packaged.
+Existing snapshots work offline with Python 3.11+. Collecting new records requires Playwright and a manual Fenbi sign-in. Unseen retests require a verified local question bank and a history check. See the [quick start](plugins/fenbi-exporter/README.md) and [data formats](plugins/fenbi-exporter/references/使用说明.md).
 
 ## Repository regression status (2026-10-11)
 

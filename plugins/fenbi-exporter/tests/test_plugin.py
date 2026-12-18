@@ -13,7 +13,8 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(portable['version'], compat['version'])
         self.assertEqual(portable['extensions']['com.openai']['interface'], compat['interface'])
         self.assertLessEqual(len(compat['interface']['shortDescription']), 30)
-        self.assertTrue((PLUGIN / 'skills/fenbi-export/SKILL.md').exists())
+        self.assertEqual({p.parent.name for p in (PLUGIN / 'skills').glob('*/SKILL.md')},
+                         {'analyze', 'review', 'retest', 'vocabulary'})
         self.assertTrue((PLUGIN / compat['interface']['logo']).exists())
         self.assertNotIn('C:\\Users', json.dumps(portable))
 

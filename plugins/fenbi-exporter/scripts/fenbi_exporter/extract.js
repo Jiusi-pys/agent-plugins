@@ -76,11 +76,19 @@
       if(/material/i.test(sibling.tagName+' '+sibling.className))materials.unshift(...blocks(sibling));
       sibling=sibling.previousElementSibling;
     }
+    // Mark the end of the independent question without duplicating image downloads.
+    const choice=root.querySelector('app-question-choice');
+    let prompt_count=null;
+    if(choice && !choice.querySelector('.correct-answer,section[id],.result-answer-content')){
+      const prompt=blocks(choice);
+      if(prompt.length && JSON.stringify(content.slice(0,prompt.length))===JSON.stringify(prompt))
+        prompt_count=materials.length+prompt.length;
+    }
     const sections=Array.from(root.querySelectorAll('section[id]')).filter(s=>!s.id.startsWith('section-video')).map(s=>({id:s.id,title:text(s.querySelector('.solution-title')),text:text(s)}));
     const grading=Array.from(root.querySelectorAll('.paper-writing-paragraph')).map(p=>Array.from(p.querySelectorAll('.user-answer-content')).map(s=>({text:text(s.querySelector('.content-text')),classes:s.className,text_classes:s.querySelector('.content-text')?.className||'',score:text(s.querySelector('.user-answer-content-score'))})));
     return {number,question_id:qid,card,toolbar,flag_evidence:{card_classes:button?.className||null,toolbar_available:Object.keys(toolbar)},user_answer,correct_answer:text(root.querySelector('.correct-answer'))||null,correctness,
       options:Array.from(root.querySelectorAll('.choice-radio,.choice-checkbox')).map(e=>({label:text(e.querySelector('.input-radio,.input-checkbox')),text:text(e),selected:!!e.querySelector('.correct,.wrong')})),
-      sections,grading,blocks:[...materials,...content],answer_capture_selector:answer?cssPath(answer):null};
+      sections,grading,prompt_count,multiple:!!root.querySelector('.input-checkbox'),blocks:[...materials,...content],answer_capture_selector:answer?cssPath(answer):null};
   });
   const body=document.body.innerText;
   const total=body.match(/共计\s*(\d+)\s*题/);

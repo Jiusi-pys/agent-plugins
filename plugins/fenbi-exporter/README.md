@@ -1,6 +1,33 @@
-# 粉笔资料与记录导出
+# 粉笔学习复盘 · fenbi-exporter 0.2.0
 
-本地技能和 Python/Playwright 脚本。课程附件保持原格式；做题记录保存 Markdown、JSON、本地图片，以及独立的不确定标注和收藏状态。支持 Windows，使用专用 Chromium 配置目录。
+四个技能可以独立使用，也可以通过本地 JSON 连续执行。先读 [学习工具使用说明](references/使用说明.md) 和 [公共指令](references/公共指令.md)。
+
+| 技能 | 示例 | 交付 |
+|---|---|---|
+| [analyze](skills/analyze/SKILL.md) | 对比最近两次模考，找出分差 | 交互报告和待复盘清单 |
+| [review](skills/review/SKILL.md) | 陪我逐题复盘逻辑判断 | 先重答后解析的答题卡与个人错因 |
+| [retest](skills/retest/SKILL.md) | 用同类陌生真题检验审题错误 | 计时答题卡、掌握情况和回流清单 |
+| [vocabulary](skills/vocabulary/SKILL.md) | 辨析本次逻辑填空全部选项 | 词语卡与增量词库 |
+
+学习工具以行测客观题为范围。保留原采集 CLI、申论快照和课程资料兼容能力。没有独立同步或规划入口。题库、个人词库、广东考情数据和登录配置均不随插件分发。
+
+## 从已有记录开始
+
+已有行测快照时，在插件根目录用 Python 3.11+ 执行以下命令即可离线生成报告和复盘卡。将 `$root` 指向包含 `index.json` 的导出目录。
+
+```powershell
+$root = Join-Path $HOME 'Documents/FenbiExports'
+python scripts/study.py analyze --root $root
+python scripts/study.py review --root $root --queue "$root/study/analyze/review.json"
+```
+
+打开 `study/analyze/分析报告.html` 查看逐题数据。打开 `study/review/复盘答题卡.html` 独立重答，记录思路后查看解析。本人确认错因和规则后，点击“导出 JSON”，将下载的文件传给复测命令。
+
+```powershell
+python scripts/study.py retest --root $root --mode original --results '<复盘导出文件的完整路径>'
+```
+
+浏览器自动保存仅用于恢复本机进度。跨技能传递作答需要导出 JSON。答题前请只打开 HTML，配套的 `data.json` 含答案。陌生题复测需要另备已核验的真题库，详见[题库和词库格式](references/使用说明.md)。
 
 ## 安装和登录
 
@@ -11,7 +38,7 @@ codex plugin marketplace add <本仓库绝对路径>
 codex plugin add fenbi-exporter@jiusi-agent-plugins
 ```
 
-以下依赖及登录命令在插件根目录执行；在 Codex 中直接提出导出请求即可，技能会解析实际安装目录中的脚本路径。本机开发验收曾使用独立的 `fenbi-local` 市场，它不是使用本仓库插件所需的安装源。
+首次采集粉笔记录时，在插件根目录安装依赖并登录。通过 Codex 提出学习请求时，技能会定位安装目录中的脚本。
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -21,7 +48,7 @@ python scripts/fenbi.py login
 
 首次登录由本人在浏览器中完成。配置默认位于 `%LOCALAPPDATA%/fenbi-exporter/browser`；不要提交、分享或同时打开该配置。登录状态过期时重新运行 `login`。不需要手工导出 Cookie。
 
-## 使用
+## 底层采集与校验
 
 ```powershell
 python scripts/fenbi.py course 775995

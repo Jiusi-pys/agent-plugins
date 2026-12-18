@@ -1,19 +1,28 @@
 {
   "name": "fenbi-exporter",
-  "version": "0.1.0",
-  "description": "Export Fenbi course attachments and full exercise records locally with Playwright.",
-  "author": {"name": "Jiusi-pys"},
+  "version": "0.2.0",
+  "description": "Analyze Fenbi attempts, review reasoning, retest with real questions and build a personal vocabulary library locally.",
+  "author": {
+    "name": "Jiusi-pys"
+  },
   "license": "MIT",
   "skills": "./skills/",
   "interface": {
-    "displayName": "粉笔资料与记录导出",
-    "shortDescription": "下载课程资料，保留做题图片、标注与收藏",
-    "longDescription": "本地 Playwright 登录后下载粉笔课程原始资料，导出行测与申论历史为 Markdown、JSON 和本地图片，独立记录不确定标注与收藏，支持快照和中断恢复。",
+    "displayName": "粉笔学习复盘",
+    "shortDescription": "做题分析、逐题复盘、针对性复测与词语辨析",
+    "longDescription": "按最小题型对比练习与套卷，先独立重答再确认错因。用原题或陌生真题计时复测，积累逻辑填空词库。复用本地粉笔快照，按需获取记录。",
     "developerName": "Jiusi-pys",
     "category": "Productivity",
-    "capabilities": ["Read", "Write"],
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
     "logo": "./assets/logo.svg",
     "composerIcon": "./assets/logo.svg",
-    "defaultPrompt": ["下载这个粉笔课程的讲义和助教笔记。", "导出我的粉笔行测和申论做题记录，保留图片、答题卡标注与收藏。", "恢复上次粉笔导出，并检查资料完整性。"]
+    "defaultPrompt": [
+      "分析今天的粉笔做题情况，列出值得复盘的题。",
+      "陪我逐题复盘，确认错因后用真题复测。",
+      "辨析本次逻辑填空所有选项，更新个人词库。"
+    ]
   }
 }
