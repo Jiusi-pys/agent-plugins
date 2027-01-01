@@ -1,6 +1,7 @@
 {
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
-    "beeper-personal": {
+    "wechat": {
       "type": "stdio",
       "command": "sh",
       "args": [

@@ -1,14 +1,39 @@
-"""One SQLite writer. Every page commits together with its continuation."""
+"""SQLite storage that commits each message page with its continuation."""
 
 import json
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
+from datetime import time as day_time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .beeper import BeeperError
 
 NETWORKS = frozenset({"WeChat", "Telegram"})
+ARCHIVE_ZONE = ZoneInfo("Asia/Shanghai")
+
+
+def recent_cutoff(now: float) -> int:
+    start = datetime.fromtimestamp(now, ARCHIVE_ZONE).date() - timedelta(days=7)
+    return int(datetime.combine(start, day_time.min, ARCHIVE_ZONE).timestamp()) * 1000
+
+
+def read_catalog(api, aid, network):
+    cursor = None
+    seen = set()
+    chats = {}
+    while True:
+        batch, cursor = api.chat_page(aid, cursor)
+        for chat in batch:
+            if chat["network"] != network or chat["accountID"] != aid:
+                raise BeeperError("Chat scope mismatch")
+            chats.setdefault(chat["id"], chat)
+        if cursor is None:
+            return chats
+        if cursor in seen:
+            raise BeeperError("Cyclic chat pagination")
+        seen.add(cursor)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
@@ -83,6 +108,15 @@ def normalize(aid, cid, m):
     )
 
 
+def recent_records(key, items, since):
+    records = [normalize(*key, item) for item in items]
+    if since is None:
+        return records, False
+    visible_times = [row[3] for row in records if row[-1] == 0]
+    past_window = bool(visible_times) and max(visible_times) < since
+    return [row for row in records if row[3] >= since or row[-1] != 0], past_window
+
+
 UPSERT = """
 INSERT INTO messages(account_id,chat_id,id,ts,timestamp,sender_id,sender_name,is_sender,kind,text,
                      attachments,edited_at,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -120,20 +154,9 @@ class Archive:
     def catalog(self, api, aid, network):
         if network not in NETWORKS:
             raise BeeperError("Unsupported network")
-        cursor = None
-        seen = set()
-        chats = {}
-        while True:
-            batch, cursor = api.chat_page(aid, cursor)
-            for c in batch:
-                if c["network"] != network or c["accountID"] != aid:
-                    raise BeeperError("Chat scope mismatch")
-                chats.setdefault(c["id"], c)
-            if cursor is None:
-                break
-            if cursor in seen:
-                raise BeeperError("Cyclic chat pagination")
-            seen.add(cursor)
+        return self.update_catalog(aid, network, read_catalog(api, aid, network))
+
+    def update_catalog(self, aid, network, chats):
         with self.db:
             previous = self.db.execute(
                 "SELECT network FROM accounts WHERE account_id=?", (aid,)
@@ -195,14 +218,14 @@ class Archive:
             except sqlite3.IntegrityError:
                 raise BeeperError("Cyclic message pagination") from None
 
-    def page(self, api, key, *, history=False):
+    def page(self, api, key, *, history=False, since=None):
         """Advance one independent historical or head scan, returning whether more pages remain."""
         row = self.chat(key)
         if row is None or not row["active"]:
             return False
         cursor = row["older" if history else "catchup"]
         items, older = api.message_page(key[1], cursor)
-        records = [normalize(*key, m) for m in items]
+        records, past_window = recent_records(key, items, since)
         newest = items[0]["id"] if items else None
         now = self.now()
         with self.db:
@@ -218,7 +241,7 @@ class Archive:
                 return older is not None
             # Never promote a partially scanned head. A crash can resume at the exact page.
             candidate = row["candidate"] or newest
-            if any(m["id"] == row["head"] for m in items):
+            if past_window or any(m["id"] == row["head"] for m in items):
                 older = None
             self._cursor(key, "head", older)
             if older is not None:
@@ -240,9 +263,11 @@ class Archive:
             columns = "older=NULL" if history else "candidate=NULL,catchup=NULL"
             self.db.execute("UPDATE chats SET " + columns + " WHERE account_id=? AND id=?", key)
 
-    def upsert(self, key, items):
+    def upsert(self, key, items, *, since=None):
+        records, past_window = recent_records(key, items, since)
         with self.db:
-            self.db.executemany(UPSERT, [normalize(*key, m) for m in items])
+            self.db.executemany(UPSERT, records)
+        return past_window
 
     def delete(self, key, ids):
         # Remember even not-yet-backfilled deletions. A stale page cannot restore their content.

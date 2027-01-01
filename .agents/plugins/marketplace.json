@@ -77,10 +77,10 @@
       "category": "Productivity"
     },
     {
-      "name": "beeper-personal",
+      "name": "wechat",
       "source": {
         "source": "local",
-        "path": "./plugins/beeper-personal"
+        "path": "./plugins/wechat"
       },
       "policy": {
         "installation": "AVAILABLE",

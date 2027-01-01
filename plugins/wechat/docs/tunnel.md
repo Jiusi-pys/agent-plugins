@@ -30,7 +30,7 @@ ssh -t beeper@beeper-host /home/beeper/projects/beeper-personal/scripts/tunnel.s
 
 在 [ChatGPT 插件](https://chatgpt.com/plugins) 中添加自定义 MCP 服务器，使用“隧道”并选择对应的 ID。确认仅个人组织和个人工作区可用后，在该私有 stdio 连接上选择“无需身份验证”。这里由隧道权限保护访问，不使用额外的 MCP OAuth。请勿将这个设置用于公网地址。评估风险提示，只创建私人插件。安装后设置写操作逐次批准。发送或改期必须展示完整预览，由用户明确批准后调用 confirm_message。两步协议本身不能代替用户身份验证或客户端的批准机制。
 
-在新对话中要求 @Beeper Personal 只读检查 beeper_status、archive_status。请勿发送测试消息。服务端核验命令如下。
+在新对话中要求 @wechat 只读检查 beeper_status、archive_status。服务端核验命令如下。
 
 ```bash
 cd ~/projects/beeper-personal

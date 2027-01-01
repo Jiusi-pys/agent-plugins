@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from datetime import datetime
 
 import pytest
 
@@ -53,7 +54,7 @@ class Fake:
 
 @pytest.fixture
 def ctx(tmp_path):
-    clock = [1900000000]
+    clock = [int(datetime.fromisoformat(STAMP).timestamp()) + 60]
     api = Fake({None: ([msg(3), msg(2)], "a"), "a": ([msg(2), msg(1)], None)})
     a = Archive(tmp_path / "archive.db", lambda: clock[0])
     sync = Sync(a, api, {"WeChat"})
@@ -72,12 +73,13 @@ def read(a):
     return {r["id"]: r["text"] for r in a.db.execute("select * from messages where deleted=0")}
 
 
-def test_restart_during_backfill_and_head_scan(ctx):
+def test_restart_during_initial_recent_scan_and_catchup(ctx):
     a, s, api, clock = ctx
-    assert s.step() and a.chat(KEY)["older"] == "a"
+    assert s.step() and a.chat(KEY)["catchup"] == "a"
     assert a.chat(KEY)["archived"]
     drain(Sync(a, api, {"WeChat"}))
-    assert a.chat(KEY)["backfilled"] and len(read(a)) == 3
+    assert a.chat(KEY)["head"] == "3" and len(read(a)) == 3
+    assert not a.chat(KEY)["backfilled"]
     api.pages = {
         None: ([msg(7), msg(6)], "b"),
         "b": ([msg(5), msg(4)], "c"),
@@ -120,17 +122,17 @@ def test_atomic_and_cycle(ctx):
     a, s, api, clock = ctx
     api.pages["a"] = ([msg(1), msg(0, accountID="bad")], None)
     drain(s)
-    assert len(read(a)) == 2 and a.chat(KEY)["older"] == "a" and a.chat(KEY)["error"]
+    assert len(read(a)) == 2 and a.chat(KEY)["catchup"] == "a" and a.chat(KEY)["error"]
     api.pages["a"] = ([msg(1)], "b")
     api.pages["b"] = ([msg(0)], "a")
     clock[0] += 70
     drain(s)
     assert "0" not in read(a)
-    assert a.chat(KEY)["older"] is None and a.chat(KEY)["error"]
+    assert a.chat(KEY)["catchup"] is None and a.chat(KEY)["error"]
     api.pages["a"] = ([msg(1), msg(0)], None)
     clock[0] += 70
     drain(s)
-    assert a.chat(KEY)["backfilled"] and len(read(a)) == 4
+    assert a.chat(KEY)["head"] == "3" and len(read(a)) == 4
 
 
 def test_hidden_delete_and_stale_replay(ctx):
@@ -176,22 +178,21 @@ def test_partial_api_page_keeps_checkpoint(ctx):
     a, s, api, clock = ctx
     api.pages["a"] = PageNotReady()
     drain(s)
-    assert a.chat(KEY)["older"] == "a" and not a.chat(KEY)["backfilled"]
+    assert a.chat(KEY)["catchup"] == "a" and not a.chat(KEY)["head"]
     api.pages["a"] = ([msg(1)], None)
     clock[0] += 2
     drain(s)
-    assert a.chat(KEY)["backfilled"] and len(read(a)) == 3
+    assert a.chat(KEY)["head"] == "3" and len(read(a)) == 3
 
 
-def test_empty_page_late_history(ctx):
-    a, s, api, clock = ctx
-    api.pages[None] = ([], "a")
+def test_recent_scan_skips_older_history(ctx):
+    a, s, api, _ = ctx
+    old = "2026-01-01T00:00:00Z"
+    api.pages[None] = ([msg(3), msg(2, timestamp=old)], "a")
+    api.pages["a"] = ([msg(1, timestamp=old)], "never-read")
     drain(s)
-    assert len(read(a)) == 2
-    api.pages["a"] = ([msg(2), msg(1), msg(0)], None)
-    clock[0] += 86500
-    drain(s)
-    assert len(read(a)) == 3
+    assert read(a) == {"3": "3"}
+    assert a.chat(KEY)["head"] == "3" and a.chat(KEY)["older"] is None
 
 
 def test_attachments(ctx):

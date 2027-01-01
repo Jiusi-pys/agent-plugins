@@ -1,6 +1,6 @@
 ---
 name: beeper-messaging
-description: Use for WeChat and Telegram requests through Beeper Personal, including searching current conversations or the local archive and managing immediate or scheduled messages.
+description: Use for WeChat conversations through Beeper, including searching the local archive and managing immediate or scheduled messages.
 ---
 
 # Beeper 消息

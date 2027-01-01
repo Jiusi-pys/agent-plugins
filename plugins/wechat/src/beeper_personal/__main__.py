@@ -2,10 +2,11 @@ import argparse
 import json
 import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 
-from .beeper import Beeper
+from .beeper import Beeper, BeeperError
 from .queue import Queue
 
 HOME = Path.home()
@@ -28,7 +29,10 @@ def run_worker(api, q, allowed):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("worker", "http", "stdio", "stdio-write", "sync", "remote"))
+    archive_jobs = ("archive-backup", "archive-append")
+    parser.add_argument(
+        "mode", choices=("worker", "http", "stdio", "stdio-write", "sync", "remote", *archive_jobs)
+    )
     args = parser.parse_args()
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = json.loads(secret(HOME / ".beeper/targets/server.json"))
@@ -36,12 +40,26 @@ def main():
         raise RuntimeError("Expected local server target on 127.0.0.1:23373")
     from .archive_api import ArchiveAPI
 
-    adapter = ArchiveAPI if args.mode == "sync" else Beeper
+    adapter = ArchiveAPI if args.mode in ("sync", *archive_jobs) else Beeper
     api = adapter(config["baseURL"], config["auth"]["accessToken"])
-    allowed = {n.strip() for n in (CONFIG / "networks").read_text().splitlines() if n.strip()}
     for name in ("httpx", "httpcore", "mcp", "websockets"):
         logging.getLogger(name).setLevel(logging.WARNING)
     try:
+        if args.mode in archive_jobs:
+            from .archive_jobs import run_archive_job
+
+            logging.basicConfig(level=logging.INFO, format="%(message)s")
+            try:
+                result = run_archive_job(
+                    api, DATA / "archive.sqlite3", full=args.mode == "archive-backup"
+                )
+            except BeeperError as exc:
+                parser.exit(1, f"Archive job failed: {exc}\n")
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                parser.exit(1, f"Archive job failed: {type(exc).__name__}\n")
+            print(json.dumps(result, ensure_ascii=False))
+            return
+        allowed = {n.strip() for n in (CONFIG / "networks").read_text().splitlines() if n.strip()}
         if args.mode == "sync":
             from .sync import run_sync
 

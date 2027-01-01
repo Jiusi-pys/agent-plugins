@@ -1,4 +1,4 @@
-"""WebSocket updates plus periodic HTTP reconciliation and resumable history backfill."""
+"""WebSocket updates and periodic reconciliation of recent messages."""
 
 import json
 import threading
@@ -9,13 +9,12 @@ from queue import Empty, Queue
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
-from .archive import NETWORKS, Archive
+from .archive import NETWORKS, Archive, recent_cutoff
 from .archive_api import PageNotReady
 from .beeper import BeeperError
 
 CATALOG_INTERVAL = 60
 HEAD_INTERVAL = 300
-RECHECK_AFTER = 86400
 
 
 def events(token, inbox):
@@ -54,14 +53,12 @@ class Sync:
         self.allowed = NETWORKS.intersection(allowed)
         self.keys = {}
         self.front = OrderedDict()
-        self.past = OrderedDict()
         self.retries = {}
         self.edits = OrderedDict()
         self.deletions = OrderedDict()
         self.lookup_turn = False
         self.refresh_at = 0
         self.heartbeat = 0
-        self.history_turn = False
         self.force_heads = True
         self.ws = "offline"
         self.store.meta(ws=self.ws, heartbeat=self.store.now())
@@ -93,13 +90,12 @@ class Sync:
             for row in rows:
                 key = (aid, row["id"])
                 keys.setdefault(row["id"], []).append(key)
-                if not row["backfilled"] or now - row["last_deep"] >= RECHECK_AFTER:
-                    self.past[key] = None
-                if row["last_sync"] is not None and (
+                if (
                     self.force_heads
                     or row["id"] in changed
                     or row["catchup"]
                     or row["error"]
+                    or row["last_sync"] is None
                     or now - row["last_sync"] >= HEAD_INTERVAL
                 ):
                     self.front[key] = None
@@ -183,48 +179,43 @@ class Sync:
             self.heartbeat = now + 10
         if now >= self.refresh_at:
             self.refresh()
-        for (key, history), (due, _) in list(self.retries.items()):
+        for key, (due, _) in list(self.retries.items()):
             if now >= due:
-                (self.past if history else self.front)[key] = None
-        if self.edits and (self.lookup_turn or not (self.front or self.past)):
+                self.front[key] = None
+        if self.edits and (self.lookup_turn or not self.front):
             self.lookup_turn = False
             self.lookup()
             return True
         self.lookup_turn = True
-        if not self.front and not self.past:
+        if not self.front:
             return False
-        history = bool(self.past and (not self.front or self.history_turn))
-        self.history_turn = not history
-        tasks = self.past if history else self.front
-        key, _ = tasks.popitem(last=False)
+        key, _ = self.front.popitem(last=False)
         if key not in self.keys.get(key[1], ()):
-            self.retries.pop((key, history), None)
+            self.retries.pop(key, None)
             return True
-        due, attempts = self.retries.get((key, history), (0, 0))
+        due, attempts = self.retries.get(key, (0, 0))
         if due > now:
             return True
         try:
             # Recheck the first page once a multi-page catch-up completes. Notifications
             # may have arrived while processing the older continuation.
-            before = self.store.chat(key) if not history else None
-            if self.store.page(self.api, key, history=history) or (
+            before = self.store.chat(key)
+            if self.store.page(self.api, key, since=recent_cutoff(now)) or (
                 before and before["catchup"] and before["head"] != self.store.chat(key)["head"]
             ):
-                tasks[key] = None
-            self.retries.pop((key, history), None)
-            if (key, not history) in self.retries:
-                self.store.error(key, "other_scan_pending")
+                self.front[key] = None
+            self.retries.pop(key, None)
         except PageNotReady:
             delay = (2, 5, 15, 30, 60)[min(attempts, 4)]
-            self.retries[(key, history)] = (self.store.now() + delay, attempts + 1)
+            self.retries[key] = (self.store.now() + delay, attempts + 1)
             if attempts >= 3:
                 self.store.error(key, "waiting_for_page")
         except BeeperError as exc:
             # Expired or cyclic continuations can be rebuilt from the head, preserving all rows.
             if "pagination" in str(exc) or str(exc) in ("Beeper HTTP 400", "Beeper HTTP 422"):
-                self.store.reset_scan(key, history)
+                self.store.reset_scan(key, history=False)
             self.store.error(key, "page_failed")
-            self.retries[(key, history)] = (self.store.now() + 60, attempts + 1)
+            self.retries[key] = (self.store.now() + 60, attempts + 1)
         return True
 
 

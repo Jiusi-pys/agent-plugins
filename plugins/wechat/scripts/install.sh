@@ -54,6 +54,33 @@ TimeoutStopSec=30
 WantedBy=default.target
 EOF
 done
+cat > "$units/beeper-personal-backup.service" <<'EOF'
+[Unit]
+Description=Sync and verify the weekly Beeper chat archive backup
+After=beeper-profile-server.service beeper-personal-sync.service
+Wants=beeper-profile-server.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/projects/beeper-personal/scripts/run.sh archive-backup
+Restart=on-failure
+RestartSec=15min
+TimeoutStartSec=infinity
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+EOF
+cat > "$units/beeper-personal-backup.timer" <<'EOF'
+[Unit]
+Description=Back up the Beeper chat archive each Monday
+
+[Timer]
+OnCalendar=Mon *-*-* 03:00:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
 systemctl --user daemon-reload
 systemctl --user enable beeper-personal-{worker,sync,http}.service
 systemctl --user restart beeper-personal-sync.service
@@ -69,7 +96,7 @@ for i in {1..30}; do
     if [[ $(curl --noproxy '*' -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/mcp || true) == 401 ]] &&
        systemctl --user is-active --quiet beeper-personal-worker.service &&
        systemctl --user is-active --quiet beeper-personal-sync.service; then
-        .venv/bin/python scripts/check_mcp.py && exit 0
+        .venv/bin/python scripts/check_mcp.py && systemctl --user enable --now beeper-personal-backup.timer && exit 0
     fi
     sleep 1
 done

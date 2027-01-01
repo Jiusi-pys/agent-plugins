@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "wechat",
+  "version": "0.4.0",
+  "description": "查询微信会话和本地归档，管理即时与预约消息。",
+  "author": {
+    "name": "Jiusi-pys"
+  },
+  "repository": "https://github.com/Jiusi-pys/agent-plugins",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "wechat",
+        "shortDescription": "微信消息与本地归档",
+        "longDescription": "通过本机 Beeper 查询微信会话和 SQLite 历史归档。即时发送、预约或改期前展示完整预览，用户明确批准后确认。",
+        "developerName": "Jiusi-pys",
+        "category": "Productivity",
+        "defaultPrompt": [
+          "检查 Beeper 和本地归档的运行状态。",
+          "从本地归档搜索指定的微信消息。"
+        ],
+        "logo": "./assets/wechat.png",
+        "composerIcon": "./assets/wechat.png"
+      }
+    }
+  }
+}
