@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "beeper-personal": {
+      "command": "ssh.exe",
+      "args": ["-T", "-o", "BatchMode=yes", "beeper@beeper-host", "/home/beeper/projects/beeper-personal/scripts/run.sh", "stdio-write"],
+      "env": {"PROGRAMDATA": "C:\\ProgramData"}
+    }
+  }
+}

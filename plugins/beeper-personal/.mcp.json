@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "beeper-personal": {
+      "type": "stdio",
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec \"$HOME/projects/beeper-personal/scripts/run.sh\" stdio-write"
+      ]
+    }
+  }
+}

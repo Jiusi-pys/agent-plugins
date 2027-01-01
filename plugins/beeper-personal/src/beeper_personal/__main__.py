@@ -1,0 +1,84 @@
+import argparse
+import json
+import logging
+import os
+import time
+from pathlib import Path
+
+from .beeper import Beeper
+from .queue import Queue
+
+HOME = Path.home()
+CONFIG = HOME / ".config/beeper-personal"
+DATA = HOME / ".local/state/beeper-personal"
+
+
+def secret(path):
+    if os.name == "posix" and (path.stat().st_mode & 0o077):
+        raise RuntimeError(f"Require owner-only permissions: {path}")
+    return path.read_text(encoding="utf-8").strip()
+
+
+def run_worker(api, q, allowed):
+    while True:
+        if not q.tick(api, allowed):
+            time.sleep(1)
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=("worker", "http", "stdio", "stdio-write", "sync", "remote"))
+    args = parser.parse_args()
+    DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    config = json.loads(secret(HOME / ".beeper/targets/server.json"))
+    if config["baseURL"].rstrip("/") != "http://127.0.0.1:23373":
+        raise RuntimeError("Expected local server target on 127.0.0.1:23373")
+    from .archive_api import ArchiveAPI
+
+    adapter = ArchiveAPI if args.mode == "sync" else Beeper
+    api = adapter(config["baseURL"], config["auth"]["accessToken"])
+    allowed = {n.strip() for n in (CONFIG / "networks").read_text().splitlines() if n.strip()}
+    for name in ("httpx", "httpcore", "mcp", "websockets"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    try:
+        if args.mode == "sync":
+            from .sync import run_sync
+
+            return run_sync(api, DATA / "archive.sqlite3", allowed, config["auth"]["accessToken"])
+        q = Queue(DATA / "outbox.sqlite3")
+        if args.mode == "worker":
+            run_worker(api, q, allowed)
+        else:
+            from .server import build, http_app
+
+            if args.mode in ("http", "remote"):
+                import uvicorn
+
+                if args.mode == "remote":
+                    from .remote import remote_app
+                    from .remote_admin import settings
+
+                    origin, writable, store = settings()
+                    app = remote_app(api, q, allowed, store, origin, writable=writable)
+                else:
+                    app = http_app(
+                        api, q, allowed, secret(CONFIG / "read.token"), secret(CONFIG / "write.token")
+                    )
+                uvicorn.run(
+                    app,
+                    host="127.0.0.1",
+                    port=8001 if args.mode == "remote" else 8000,
+                    ws="none",
+                    proxy_headers=False,
+                    access_log=False,
+                    log_level="warning",
+                )
+            else:
+                build(api, q, allowed, writable=args.mode == "stdio-write").run(transport="stdio")
+    finally:
+        api.close()
+
+
+if __name__ == "__main__":
+    main()

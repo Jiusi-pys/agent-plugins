@@ -1,0 +1,25 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "beeper-personal",
+  "version": "0.3.0",
+  "description": "Search Beeper conversations and local archives, and manage approved message delivery.",
+  "author": {
+    "name": "Jiusi-pys"
+  },
+  "repository": "https://github.com/Jiusi-pys/agent-plugins",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Beeper Personal",
+        "shortDescription": "微信和 Telegram 消息助手",
+        "longDescription": "通过本机 Beeper 查询近期消息与 SQLite 归档，并在完整预览获得批准后发送或预约微信和 Telegram 消息。",
+        "developerName": "Jiusi-pys",
+        "category": "Productivity",
+        "defaultPrompt": [
+          "检查 Beeper 和本地归档的运行状态。",
+          "从本地归档搜索指定的微信消息。"
+        ]
+      }
+    }
+  }
+}

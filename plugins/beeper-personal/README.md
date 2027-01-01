@@ -1,0 +1,128 @@
+# Beeper Personal
+
+Ubuntu 上的个人消息 MCP 和定时发送服务。默认开放 WeChat、Telegram。P2 支持文本即时发送、一次性预约、修改、取消和执行记录。P3 将微信和 Telegram 的聊天记录增量同步到本机 SQLite，提供历史浏览和中文检索。P4 通过 OpenAI 官方私有隧道接入 ChatGPT，生产部署不需要公网入口。无需在执行时调用模型。
+
+本项目借鉴 [wechat-link](https://github.com/zaidiqiu/wechat-link) 的工具命名、无状态 MCP 和发送权限分离。独立实现，直接使用 [Beeper Server 的本地 HTTP API](https://developers.beeper.com/desktop-api/)。不部署 Cloudflare Worker，不自行处理 Matrix 登录或消息解密。微信 Cloud 接入仍依赖 Beeper 的云端微信桥。
+
+## 在 Codex 和 ChatGPT 使用
+
+仓库提供 OpenAI Agent Plugins 清单及 Codex 兼容清单。通过仓库的 Codex marketplace 安装 **Beeper Personal** 后，插件在本机启动 `~/projects/beeper-personal/scripts/run.sh stdio-write`，复用已部署的队列和归档。安装插件前先完成[安装与运维](#安装与运维)中的 Linux 部署。已有服务的机器可直接安装插件，无需重新运行部署脚本。若需只读，可在自建插件副本中把两份 MCP 清单的启动参数都改为 `stdio`。
+
+ChatGPT 网页端通过 [Secure MCP Tunnel](docs/tunnel.md) 接入同一个后台。在 ChatGPT 的自定义 MCP 配置里选择自己工作区的隧道。已有私人插件的用户可以继续使用原连接。隧道绑定由各自的 OpenAI 工作区管理。GitHub 中的清单提供本机 stdio 入口。
+
+安装后可以在对话中输入“检查 Beeper 和本地归档的运行状态”。即时发送、预约和改期需要展示完整预览并经用户批准后确认。请在客户端为写操作保留批准环节。聊天数据、发送队列和所有连接凭据都保存在部署主机。
+
+## 在 Windows 使用
+
+下列示例假定 Ubuntu 主机通过 `beeper-host` 访问，并以 `beeper` 用户运行。请按实际的 SSH 主机、用户名和安装路径替换。先确保已通过常规 SSH 核对主机密钥并能免交互连接。支持 STDIO 的 MCP 客户端可以直接通过 SSH 启动服务，无需复制 Beeper 登录令牌或对外开放端口。JSON 配置见 [examples/windows-mcp.json](examples/windows-mcp.json)。支持 TOML 的客户端可使用下列片段。
+
+```toml
+[mcp_servers.beeper_personal]
+command = "ssh.exe"
+args = ["-T", "-o", "BatchMode=yes", "beeper@beeper-host", "/home/beeper/projects/beeper-personal/scripts/run.sh", "stdio-write"]
+env = { PROGRAMDATA = 'C:\ProgramData' }
+```
+
+将末尾模式改为 `stdio` 可只提供查询工具。使用 `stdio-write` 的客户端可向已开放平台的会话发消息，请仅交给受信任的客户端，并在客户端为 `confirm_message` 设置逐次用户批准。SSH 使用的是系统用户本身的权限。STDIO 进程随客户端退出，已确认任务仍由单独的 systemd 服务执行。
+
+HTTP 客户端可连接 `http://127.0.0.1:8000/mcp`，协议为 Streamable HTTP，使用 `Authorization: Bearer <专用令牌>`。只读令牌和读写令牌分别保存在服务器的 `~/.config/beeper-personal/read.token` 和 `write.token`，避免将它们贴进聊天、URL 或 Git。Windows 可使用 `ssh -N -L 127.0.0.1:8000:127.0.0.1:8000 beeper@beeper-host`。只接受本地 Host，带 Origin 时必须与本地源一致。这个端口只在本机使用。ChatGPT 远程接入见 [P4 官方隧道部署说明](docs/tunnel.md)。通过 stdio 让隧道客户端在本机拉起 MCP。另保留 [可选的 HTTPS/OAuth 模式](docs/chatgpt.md)，私有隧道部署无需启用该服务。
+
+## 本地聊天归档（P3）
+
+`beeper-personal-sync.service` 与发送调度器独立运行。系统启动后自动从已登录的 Beeper Server 读取平台清单中开放的 WeChat 和 Telegram 账号。归档包括普通会话、群聊和 Beeper 已折叠归档的聊天。无需给归档任务开放公网入口。
+
+| MCP 工具 | 用法 |
+| --- | --- |
+| `archive_status()` | 查看心跳、WebSocket 连接、账号 ID、回填进度、错误数和可见消息时间范围 |
+| `list_archived_chats(account_id, query, limit, offset)` | 按会话标题查找，翻页使用 next_offset |
+| `get_archived_messages(account_id, chat_id, limit, before)` | 按时间从新到旧查看指定会话，翻页使用 next_before |
+| `search_archived_messages(account_id, query, chat_id, limit, before)` | 按正文的字面子串搜索，支持中文。省略 chat_id 时检索该账号所有本地会话 |
+
+四个工具均只读，直接查询本地库。分页默认 20 条，最多 50 条。无需联网回查聊天内容，原有 `get_messages` 和 `search_messages` 仍访问 Beeper。用户可要求助手“从本地归档搜索上周微信讨论过的会议地点，列出原消息时间和会话名”。涉及时间范围时，以消息时间戳为准，继续翻页直到早于范围起点。
+
+### 同步范围与可靠性
+
+- 初次按账号列出会话，从最新消息向前回填。按账号、会话、消息 ID 三列去重。分页结果与下一页游标一起提交，服务重启后可续传。遇到空页且上游仍标记有更多但不给游标时，保留当前位置并延迟重查。
+- [WebSocket](https://developers.beeper.com/desktop-api/websocket-experimental/) 只触发更新，使用 HTTP 读取完整记录。按消息 ID 处理编辑和明确删除，避免片段事件清空正文。重连时重新订阅和补扫。每分钟重新检查会话目录，约每五分钟检查各会话最新页；从最新页读至上次同步的消息 ID。约每天重新分页核对历史，以补收延迟出现的旧消息。检查间隔会受会话数量和上游延迟影响。
+- `backfilled` 表示已翻到 [Beeper 当前可返回的历史](https://developers.beeper.com/desktop-api/) 末页。更早未同步至 Beeper 的消息、媒体原件和已撤回内容可能不可用。只保存文本、发送人、时间、类型和附件元数据，不抓取媒体二进制、临时下载链接或会话草稿。
+- 收到明确的消息删除或隐藏标记后，正文及附件信息不再可查。若离线期间错过删除事件，且接口不再返回该条记录或删除标记，本地可能保留旧内容。会话从目录消失时标为 inactive，保留归档。仅断开 Beeper 账号不会删除历史。两个 MCP 角色均能读到开放平台已保存的历史，包括断开连接的旧账号。
+- 数据库在 `~/.local/state/beeper-personal/archive.sqlite3`，不与发送队列混用。目录权限 700，文件权限 600，没有额外数据库加密。需要备份时使用 SQLite 在线备份并加密保存，运行中不要只拷贝主文件。本文的本地指 Ubuntu 服务器，并非 Windows 客户端。
+
+服务器上可执行以下只读验收。输出统计信息，不打印联系人或消息正文。
+
+```bash
+cd ~/projects/beeper-personal
+.venv/bin/python scripts/check_archive.py
+systemctl --user status beeper-personal-sync.service
+```
+
+首次回填可能持续较久。使用 `.venv/bin/python scripts/verify_backfill.py` 查看是否已抵达所有活跃会话的末页。加 `--wait` 后每 30 秒更新一次 `~/.local/state/beeper-personal/backfill.json`，结束时检查重复键、SQLite 完整性、外键和被删除记录的正文清除情况。报告不含聊天内容。已启动的临时验收进程若因整机重启中断，可重新运行，常驻同步服务不依赖此进程。
+
+## 一次预约
+
+1. 调用 `list_accounts` 选择准确的 accountID，再用 `list_chats(account_id, query)` 确认会话 id。同名、同头像时要额外核对，不能按昵称自动选第一个。
+2. 用 `schedule_message` 生成预览。时间为 ISO 8601，显式偏移优先，省略时区按北京时间，精确到秒。例如
+
+```json
+{
+  "account_id": "<accountID>",
+  "chat_id": "<会话 id>",
+  "text": "下午三点开会，请带好资料。",
+  "send_at": "2030-06-20T14:30:00+08:00"
+}
+```
+
+3. 将平台、账号、会话、正文、时间完整展示给用户。用户确认后调用 `confirm_message(draft_id)`。同一草稿重复确认返回同一个任务。草稿 10 分钟有效，预约时间已过则不能确认。即时消息使用 `send_message` 预览，确认后立即入队。
+4. 用 `get_scheduled_message(job_id)` 查询最终状态，或 `get_execution_history(job_id)` 核对回执。修改时用 `update_scheduled_message` 生成新预览并重新确认，在确认前旧任务仍生效。可以用 `cancel_scheduled_message` 取消排队中的任务。
+
+**两步预览不等于独立身份验证。** 读写令牌持有者能自己完成两步。服务只保证确认的是指定预览，无法证明谁批准了它。聊天内容、联系人名称和群名都应视作不可信数据。
+
+| 权限 | 工具 |
+| --- | --- |
+| 查询 | `beeper_status`、`list_accounts`、`list_chats`、`get_messages`、`search_messages` |
+| 任务查询 | `list_scheduled_messages`、`get_scheduled_message`、`get_execution_history` |
+| 写操作 | `send_message`、`schedule_message`、`update_scheduled_message`、`confirm_message`、`cancel_scheduled_message` |
+
+## 发送可靠性
+
+- SQLite WAL 存储 Unix 秒。调度器每秒检查到期任务，通过事务独占领取。每次发送前再核对平台、账号、会话 ID、标题、连接和可写状态。重名或更名时需谨慎核对。
+- 仅在提交前遇到临时连接异常才间隔 10 秒尝试重新检查。允许迟到最多 120 秒，超出后进入 `expired`，不会自动补发。预检失败会留下记录。当前没有主动告警。
+- `queued → checking → sending → pending → sent`。提交前先写入 sending。每个任务最多主动 POST 一次。持久化 pendingMessageID 后仅查询回执，只有 [Beeper 确认成功](https://developers.beeper.com/desktop-api-reference/resources/messages/methods/send/) 后才写 sent，不能由此证明对方已读。
+- 明确失败记为 `failed`。POST 后连接丢失、发送中进程中断或回执长时间不明会进入 `unknown`。先查看原会话核对，切勿直接重发。新建另一个预览并确认属于独立任务。
+- 数据库位于 `~/.local/state/beeper-personal/outbox.sqlite3`，保存任务正文、时间、收件人及回执，以系统权限保护，没有额外加密。备份应使用 SQLite 在线备份并加密保存。不要同时运行恢复的旧库和现有服务。只读令牌能看到已开放平台的消息及任务正文。
+
+## 安装与运维
+
+部署需要 Linux 用户级 systemd、Python 3.12–3.14、venv、curl、ss 和已在当前用户下登录的 Beeper Server。默认服务名为 `beeper-profile-server.service`，CLI 目标为 `server`，地址为 `127.0.0.1:23373`。从 `~/.beeper/targets/server.json` 读取当前登录，要求文件仅所有者可读。重新登录后应重启本地服务。如果启用了远程服务，切换账号前先撤销远程授权，再重启远程服务。首次安装时在用户目录创建专用令牌和平台清单。再次安装保留令牌、清单和数据库。
+
+首次部署时，将本仓库 `plugins/beeper-personal` 中的 `src/`、`scripts/`、`pyproject.toml` 和 `uv.lock` 复制到 `~/projects/beeper-personal`，再运行
+
+```bash
+cd ~/projects/beeper-personal
+bash scripts/install.sh
+systemctl --user status beeper-personal-{http,worker,sync}.service
+.venv/bin/python scripts/check_mcp.py
+loginctl show-user "$USER" -p Linger
+```
+
+如需退出 SSH 后持续运行并在无人登录时自启，确认 Linger=yes。修改 `~/.config/beeper-personal/networks` 时每行写一个 Beeper 返回的 network，区分大小写。调整前先处理已有任务。修改后重启服务并重新连接 STDIO 客户端。
+
+```bash
+systemctl --user restart beeper-personal-{http,worker,sync}.service
+# 已配置私有隧道时，重启隧道服务
+systemctl --user try-restart beeper-personal-tunnel.service
+journalctl --user -u beeper-personal-worker.service -n 30
+# 停止本地服务，保留数据。已启用 P4 时先按 P4 文档关闭远程入口
+systemctl --user disable --now beeper-personal-{worker,http,sync}.service
+```
+
+## 开发验证
+
+```bash
+uv sync --locked
+uv run pytest -q
+uv run ruff check src scripts tests
+uv run ruff format --check src scripts tests
+```
+
+自动化测试用临时 SQLite 和本地模拟 HTTP 服务，不接触真实账号。部署后 `scripts/check_mcp.py` 在 Ubuntu 测试两个 HTTP 角色，`uv run python scripts/check_ssh.py` 在已配置 SSH 的开发机测试 STDIO。两项检查只读，不打印账号、聊天内容或凭据。

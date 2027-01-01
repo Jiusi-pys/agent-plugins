@@ -1,0 +1,29 @@
+[project]
+name = "beeper-personal"
+version = "0.3.0"
+description = "Personal Beeper MCP with ChatGPT OAuth, durable outbox and local chat archive"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+  "httpx>=0.28,<1",
+  "mcp>=1.30,<2",
+  "uvicorn>=0.35,<1",
+  "tzdata>=2025.2",
+  "websockets>=15,<17",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.4",
+    "pytest>=8,<10",
+    "ruff>=0.12,<1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+
+[[tool.uv.index]]
+url = "https://pypi.org/simple"
+default = true
+
+[tool.ruff]
+line-length = 105
