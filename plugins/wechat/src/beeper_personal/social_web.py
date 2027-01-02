@@ -35,12 +35,22 @@ PAGES = (
     "/decisions",
     "/audit",
     "/lifecycle",
+    "/scheduler",
     "/capabilities",
     "/control",
 )
 GRANT_POST = ("grant-preview", "grant-approve", "grant-revoke")
 POST_ROUTES = ("preview", "decide", "board-change", *GRANT_POST)
-GET_ROUTES = ("view", "control", "board-state", "board-item", "board-messages", "lifecycle", "audit")
+GET_ROUTES = (
+    "view",
+    "control",
+    "board-state",
+    "board-item",
+    "board-messages",
+    "lifecycle",
+    "audit",
+    "scheduler",
+)
 HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -150,6 +160,13 @@ def create_app(data, host, port=PORT):
                 raise ValueError("请核对审计来源和消息编号")
             with connect(data / "archive.sqlite3") as db:
                 return social_audit.inspect(db, mode=mode, msg_pk=int(pk) if pk else None)
+        if route == "scheduler":
+            from .social_poll import scheduler
+
+            if params:
+                raise ValueError("调度总览不接收查询参数")
+            with connect(data / "archive.sqlite3") as db:
+                return scheduler(db, private=True)
         if route == "lifecycle":
             from . import social_lifecycle
 

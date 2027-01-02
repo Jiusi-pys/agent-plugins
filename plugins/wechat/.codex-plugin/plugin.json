@@ -1,6 +1,6 @@
 {
   "name": "wechat",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "查询微信归档，管理联系人、标签与跟进事项，预览并确认消息。",
   "author": {
     "name": "Jiusi-pys"

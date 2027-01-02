@@ -68,19 +68,22 @@ class Sync:
         self.refresh_at = 0
         self.heartbeat = 0
         self.force_heads = True
+        self.burst = 0
+        self.catalog_failed = False
         self.ws = "offline"
         self.store.meta(ws=self.ws, heartbeat=self.store.now())
         self.poll = Poll(store.db) if inbox and "WeChat" in self.allowed else None
 
     def refresh(self):
         now = self.store.now()
-        self.refresh_at = now + CATALOG_INTERVAL
+        self.refresh_at = now + (CATALOG_INTERVAL if self.ws == "online" else 15)
         try:
             accounts = self.api.accounts()
         except BeeperError:
             self.store.meta(last_error="accounts_unavailable")
             if self.poll:
-                self.poll.reset()
+                self.poll.invalidate_all()
+                self.catalog_failed = True
             self.refresh_at = now + 15
             return
         keys = {}
@@ -101,6 +104,9 @@ class Sync:
             for row in rows:
                 key = (aid, row["id"])
                 keys.setdefault(row["id"], []).append(key)
+                if self.poll and key in self.poll.managed:
+                    # Covered by the durable scheduler, including reconnect and retry.
+                    continue
                 if (
                     self.force_heads
                     or row["id"] in changed
@@ -125,12 +131,20 @@ class Sync:
         self.force_heads = False
         self.store.meta(last_error="catalog" if had_error else "")
         if self.poll and had_error:
+            self.poll.invalidate_all()
+            self.refresh_at = now + 15
+        elif self.poll and self.catalog_failed and self.ws == "online":
             self.poll.reset()
+        self.catalog_failed = had_error
 
     def event(self, event):
         kind = event.get("type")
         if kind in ("offline", "subscriptions.updated"):
-            if self.poll:
+            if kind == "offline":
+                if self.poll and self.ws == "online":
+                    self.poll.invalidate_all()
+                self.refresh_at = min(self.refresh_at, self.store.now() + 15)
+            elif self.poll:
                 self.poll.reset()
             self.ws = "offline" if kind == "offline" else "online"
             self.store.meta(ws=self.ws)
@@ -157,7 +171,11 @@ class Sync:
                     self.deletions.popitem(last=False)
         if self.poll:
             for key in targets:
-                self.poll.invalidate(key, (event.get("ids") or []) if kind == "message.upserted" else ())
+                self.poll.invalidate(
+                    key,
+                    (event.get("ids") or []) if kind == "message.upserted" else (),
+                    now_ms=int(self.store.clock() * 1000),
+                )
         if len(targets) != 1 or kind.startswith("chat."):
             # Re-list chats for moves, unknown chats, ambiguous IDs or removed accounts.
             self.refresh_at = min(self.refresh_at, self.store.now() + 5)
@@ -180,7 +198,9 @@ class Sync:
                     self.edits[(key, mid)] = None
                     if len(self.edits) > 4096:
                         self.edits.popitem(last=False)
-        self.front[key] = None
+        if not self.poll or key not in self.poll.managed:
+            self.front[key] = None
+            self.front.move_to_end(key, last=False)
 
     def delete_messages(self, key, ids):
         # Resolve withdrawals by the original verified binding, never by
@@ -241,7 +261,11 @@ class Sync:
                         or (isinstance(status, dict) and status.get("status") == "FAIL_PERMANENT")
                     )
                     if self.poll and final and self.poll.resolved(key, mid):
-                        self.front[key] = None
+                        if key in self.poll.managed:
+                            with self.store.db:
+                                self.poll.wake(key, self.store.now() * 1000, "变更已核实")
+                        else:
+                            self.front[key] = None
             except BeeperError:
                 self.store.error(key, "lookup_failed")
 
@@ -252,12 +276,24 @@ class Sync:
             self.heartbeat = now + 10
         if now >= self.refresh_at:
             self.refresh()
+            now = self.store.now()
         for key, (due, _) in list(self.retries.items()):
-            if now >= due:
+            if now >= due and not (self.poll and key in self.poll.managed):
                 self.front[key] = None
         # Prioritize scheduled polls even if an earlier inbound is waiting on the model.
         urgent = self.poll.next_key(self, now) if self.poll else None
+        # Periodically allow one edit/legacy/archive operation to make progress.
+        if urgent and self.burst >= 12:
+            self.burst = 0
+            if self.edits:
+                self.lookup()
+                return True
+            if self.inbox and self.inbox.advance(self):
+                return True
+            if self.front and next(iter(self.front)) not in self.poll.managed:
+                urgent = None
         if urgent:
+            self.burst += 1
             self.front[urgent] = None
             self.front.move_to_end(urgent, last=False)
         if not urgent and self.edits and (self.lookup_turn or not self.front):
@@ -276,12 +312,16 @@ class Sync:
         due, attempts = self.retries.get(key, (0, 0))
         if due > now:
             return True
+        result = "retry"
+        tracking = False
+        retry = None
         try:
             # Recheck the first page once a multi-page catch-up completes. Notifications
             # may have arrived while processing the older continuation.
-            tracking = self.poll and self.poll.start(key, now)
+            tracking = self.poll and self.poll.start(key, now, int(self.store.clock() * 1000))
             if tracking and not self.poll.verify_deadline(self.api, key, now):
-                self.refresh_at = 0
+                self.refresh_at = min(self.refresh_at, now + 5)
+                retry = (now + 5) * 1000
                 self.retries.pop(key, None)
                 return True
             before = self.store.chat(key)
@@ -290,11 +330,13 @@ class Sync:
                 and before["catchup"]
                 and (tracking or before["head"] != self.store.chat(key)["head"])
             ):
-                self.front[key] = None
                 if tracking:
-                    self.poll.ready[key] = None
+                    result = "partial"
+                    retry = now * 1000
+                else:
+                    self.front[key] = None
             elif tracking:
-                self.poll.finish(self, key)
+                result = self.poll.finish(self, key)
             self.retries.pop(key, None)
         except PageNotReady:
             delay = (2, 5, 15, 30, 60)[min(attempts, 4)]
@@ -307,7 +349,31 @@ class Sync:
                 self.store.reset_scan(key, history=False)
             self.store.error(key, "page_failed")
             self.retries[key] = (self.store.now() + 60, attempts + 1)
+        finally:
+            if tracking:
+                if key in self.retries:
+                    retry = self.retries[key][0] * 1000
+                self.poll.end(key, self.store.now() * 1000, result, retry)
+                if retry == now * 1000:
+                    with self.store.db:
+                        self.poll.wake(key, retry, "增量续页")
         return True
+
+
+def _wait_for_subscription(sync, inbox):
+    """The first frame may be a greeting. Only a subscription ACK certifies WS."""
+    deadline = time.monotonic() + 2
+    while sync.ws != "online":
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            frame = inbox.get(timeout=remaining)
+        except Empty:
+            break
+        sync.event(frame)
+        if frame.get("type") == "offline":
+            break
 
 
 def run_sync(api, path, allowed, token):
@@ -319,6 +385,9 @@ def run_sync(api, path, allowed, token):
     inbox = Queue(maxsize=256)
     threading.Thread(target=events, args=(token, inbox), daemon=True).start()
     try:
+        # Let the initial subscription arrive before starting a reconnect scan.
+        # If WS is unavailable the archive still runs in degraded mode.
+        _wait_for_subscription(sync, inbox)
         while True:
             for _ in range(32):
                 try:

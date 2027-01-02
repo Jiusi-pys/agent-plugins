@@ -23,6 +23,9 @@ def watcher(ctx, monkeypatch):
         poll.ensure(db)
         poll.ensure(db)
         db.execute("CREATE TABLE social_windows(account_id,chat_id,state,due_ms)")
+        # Keep this fixture on the 30-second event lane; a quiet chat has its own tests.
+        db.execute("CREATE TABLE social_events(account_id,chat_id,phase,due_ms,last_ts)")
+        db.execute("INSERT INTO social_events VALUES(?,?,'requested',NULL,?)", (*KEY, clock()))
         db.execute("CREATE TABLE captured(id,ts,is_sender,edited,deleted,received_ms)")
 
     def capture(conn, row, now_ms):
@@ -79,6 +82,9 @@ def test_bidirectional_poll_even_if_old_work_is_claimed(watcher):
     assert not t.api.calls
     assert poll.stats(t.db, t.clock()) == {
         "interval_seconds": 30,
+        "strategy": "adaptive",
+        "queued": 0,
+        "overdue": 0,
         "enabled": True,
         "online": True,
         "tracked": 1,
@@ -246,7 +252,9 @@ def test_real_grant_and_context_deadline_untangles_reply_from_claimed_inbound(ct
         assert not grant["automatic_writes"]
 
     drain(s)
-    # No websocket message frames. Only the active reads can find these two messages.
+    # A silent contact with a grant gets no permanent high-frequency slot.
+    # When WS misses an invite, a changed catalog entry wakes the contact at 60s.
+    api.chat_page = lambda aid, cursor: ([dict(api.get_chat("chat"), lastActivity="changed")], None)
     api.items.insert(0, message("invite", "今晚八点玩游戏吗？", 9))
     for elapsed in range(30, 301, 30):
         now[0] = START + elapsed

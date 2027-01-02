@@ -35,6 +35,9 @@ def files():
         "social_lifecycle.py",
         "social_grants.py",
         "social_poll.py",
+        "social_scheduler.py",
+        "sync.py",
+        "archive.py",
         "wechat_listener.py",
         "migration.py",
     ):

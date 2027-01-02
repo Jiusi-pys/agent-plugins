@@ -1,6 +1,6 @@
 # wechat
 
-通过本机 Beeper 查询微信会话和历史归档，预览并确认即时消息、预约和改期。本机微信跟进台按平级关系集合计算来信权限。仅有同学关系时默认按需通知，只有家人或伴侣的明确交代与确定约定才能自动成为本地计划。[双向事件与个人授权](docs/social-control.md)支持每 30 秒复查私聊、合并未回复来信、区分答复与活动约定。[决策审计](docs/social-control.md#决策审计)支持对照实机和隔离回放，逐条核对双向语境、事件变化、动作、Hook 和未执行原因。[Apple 持续提醒](docs/social-control.md#apple-持续提醒)支持一次授权后按私聊自动创建、勾选和设置闹钟。Ubuntu 后台持续同步最近消息，每周全量读取并生成经恢复验证的 SQLite 备份。ChatGPT 通过 OpenAI 私有隧道接入。
+通过本机 Beeper 查询微信会话和历史归档，预览并确认即时消息、预约和改期。本机微信跟进台按平级关系集合计算来信权限。仅有同学关系时默认按需通知，只有家人或伴侣的明确交代与确定约定才能自动成为本地计划。[分级检查队列](docs/social-control.md#分级检查队列)优先核对新消息、到期计时器和待勾选提醒，空闲私聊降低检查频率。[双向事件与个人授权](docs/social-control.md#双向事件与个人授权)支持合并未回复来信、区分答复与活动约定。[决策审计](docs/social-control.md#决策审计)支持对照实机和隔离回放，逐条核对双向语境、事件变化、动作、Hook 和未执行原因。[Apple 持续提醒](docs/social-control.md#apple-持续提醒)支持一次授权后按私聊自动创建、勾选和设置闹钟。Ubuntu 后台持续同步最近消息，每周全量读取并生成经恢复验证的 SQLite 备份。ChatGPT 通过 OpenAI 私有隧道接入。
 
 本项目借鉴 [wechat-link](https://github.com/zaidiqiu/wechat-link) 的工具命名、无状态 MCP 和发送权限分离。独立实现，直接使用 [Beeper Server 的本地 HTTP API](https://developers.beeper.com/desktop-api/)。不部署 Cloudflare Worker，不自行处理 Matrix 登录或消息解密。微信 Cloud 接入仍依赖 Beeper 的云端微信桥。
 
@@ -45,7 +45,7 @@ HTTP 客户端可连接 `http://127.0.0.1:8000/mcp`，协议为 Streamable HTTP�
 ### 同步范围与可靠性
 
 - 按账号、会话和消息 ID 去重。分页结果和游标一起提交，服务重启后可续传。遇到 Beeper 返回空页并标记仍有更多数据时，保留当前位置并延迟重查。
-- [WebSocket](https://developers.beeper.com/desktop-api/websocket-experimental/) 通知触发 HTTP 读取完整记录，也用于跟踪编辑和明确删除。服务通常每分钟检查会话目录，约每五分钟检查各会话的近期消息。日常追加最多回看北京时间当天零点往前七天，保留此前已经归档的记录。
+- [WebSocket](https://developers.beeper.com/desktop-api/websocket-experimental/) 通知触发 HTTP 读取完整记录，也用于跟踪编辑和明确删除。服务通常每分钟核对会话目录，根据最近活动变化补查消息。启用社交管家后，符合条件的微信私聊共用分级调度，避免重复执行固定周期的归档补查。日常追加最多回看北京时间当天零点往前七天，保留此前已经归档的记录。
 - `backfilled` 表示已翻到 [Beeper 当前可返回的历史](https://developers.beeper.com/desktop-api/) 末页。更早未同步至 Beeper 的消息、媒体原件和已撤回内容可能不可用。只保存文本、发送人、时间、类型和附件元数据，不抓取媒体二进制、临时下载链接或会话草稿。
 - 收到明确的消息删除或隐藏标记后，正文及附件信息不再可查。若离线期间错过删除事件，且接口不再返回该条记录或删除标记，本地可能保留旧内容。会话从目录消失时标为 inactive，保留归档。仅断开 Beeper 账号不会删除历史。两个 MCP 角色均能读到开放平台已保存的历史，包括断开连接的旧账号。
 - 数据库在 `~/.local/state/beeper-personal/archive.sqlite3`，发送队列单独存储。归档目录权限为 700，文件权限为 600。
@@ -91,7 +91,7 @@ systemctl --user status beeper-personal-sync.service
 
 [关系管理](http://127.0.0.1:8765/relationships) 可按账号、标签和静默状态筛选，查看每种事件的继承来源和最终宽限。[未绑定名单](http://127.0.0.1:8765/relationships#unbound) 仅列出当前可核对的私聊身份。保存规则时检查修改版本，旧页面如遇冲突应重新核对。关系页只请求身份和规则数据。
 
-[社交管家私网控制中心](docs/social-control.md)提供单独的用户、事件、动作、处理函数、全链路和能力说明页面。微信主动发送、预约、单次自动回复和手动单次 Apple 请求仍须本人逐项核准。
+[社交管家私网控制中心](docs/social-control.md)提供单独的用户、事件、动作、处理函数、全链路和能力说明页面。通过 `/scheduler` 查看各级检查队列、等待时间和调度原因。微信主动发送、预约、单次自动回复和手动单次 Apple 请求仍须本人逐项核准。
 
 在 Tailscale「事件与授权」页 `/lifecycle`，可为单个已绑定的私聊选择本机模拟或真实 Apple 提醒。默认模拟。本人预览并批准一次后，已授权的动作在期限内自动执行，可随时撤销。首条来信超时仍未回复才建项，闹钟设在配对 Mac 领取核验后约 1 分钟。手动回复后可勾选对应原项。明确接受有具体时间的游戏邀约时可另设活动提醒，在约定时间响铃。
 

@@ -187,13 +187,23 @@ class Archive:
                     for c in chats.values()
                 ],
             )
-        return {
-            cid
-            for cid, c in chats.items()
-            if cid not in existing
-            or not existing[cid]["active"]
-            or existing[cid]["last_activity"] != c.get("lastActivity")
-        }
+            changed = {
+                cid
+                for cid, c in chats.items()
+                if cid not in existing
+                or not existing[cid]["active"]
+                or existing[cid]["last_activity"] != c.get("lastActivity")
+            }
+            # Both the weekly archive and the live reader update this directory.
+            # Persist the wake-up together with the new activity watermark.
+            if changed and network == "WeChat":
+                from . import social_scheduler
+
+                if social_scheduler.has(self.db, "social_schedule"):
+                    now = self.now() * 1000
+                    for cid in changed:
+                        social_scheduler.enqueue(self.db, (aid, cid), now, "会话目录变化")
+        return changed
 
     def chat(self, key):
         return self.db.execute("SELECT * FROM chats WHERE account_id=? AND id=?", key).fetchone()

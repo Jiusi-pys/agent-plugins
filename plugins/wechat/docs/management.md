@@ -18,7 +18,7 @@ stdio-social 从微信归档读取。通过 `list_wechat_rules(person_id)` 查�
 |---|---|
 | list_wechat_contacts | status 为 all、bound 或 unbound，支持 q、tag、limit、offset。已绑定返回 person_id，候选返回 msg_pk 和最后来信时间 |
 | get_wechat_contact | person_id 查 rule_version、intake_mode、report_allowed、已配置和有效订阅及宽限来源 |
-| list_wechat_rules | 查 inbox_policy、relation_tags、平级关系合并规则和事件动作，可选 person_id |
+| list_wechat_rules | 查 inbox_policy、relation_tags、平级关系合并规则和事件动作，可选 person_id。指定 scheduler=true 时仅查调度 |
 | list_wechat_sources | person_id、q、limit、offset，从最近 100 条匹配私聊来信中分页选取补记来源 |
 | list_wechat_followups | status 为 pending、reply、task、review、history 或 all，支持 limit、offset |
 | get_wechat_followup | followup_id 查事项、revision、来源和变更历史 |
@@ -28,6 +28,8 @@ stdio-social 从微信归档读取。通过 `list_wechat_rules(person_id)` 查�
 默认每页 20 条，最多 50 条，next_offset 为空表示结束。绑定以微信账号和发送人 ID 为准。昵称和消息内容不具备操作授权。同名时先核对私聊、时间和身份。
 
 指定 `person_id` 查询 `list_wechat_rules` 时，`lifecycle` 提供个人规则、回复计时、事件版本、动作与回执。核对 `rules` 中的 `execution`、`state`、`capabilities` 和 `requires_close_relation`。仅当真实动作和 Mac 回执均匹配 `created` 或 `completed` 时才报告创建或勾选成功。省略联系人时，`automatic_writes` 只表示是否存在有效的真实授权。工具不能批准持续授权。本人通过 Tailscale 的 /lifecycle 查看、预览、批准或撤销。
+
+查询[分级检查队列](social-control.md#分级检查队列)时，向 `list_wechat_rules` 传 `{"scheduler": true}` 获取调度汇总。可附加已核实的 `person_id` 查看指定联系人的检查安排。响应只有 `scheduler`，不附带个人资料、消息正文、授权或完整事件。查询不会触发补查。要核对真实操作权限，请另外调用普通规则查询。
 
 ## 保存
 

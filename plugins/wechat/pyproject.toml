@@ -1,6 +1,6 @@
 [project]
 name = "beeper-personal"
-version = "1.7.0"
+version = "1.8.0"
 description = "Personal Beeper MCP with ChatGPT OAuth, durable outbox and local chat archive"
 requires-python = ">=3.12,<3.15"
 dependencies = [

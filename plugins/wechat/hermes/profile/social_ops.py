@@ -44,7 +44,7 @@ def stamp(t):
 
 @SERVER.tool(annotations=READ)
 def social_health() -> dict:
-    """只读检查社交项目、同步心跳、微信跟进数、服务与备份计划。无账号、联系人或正文。"""
+    """只读检查社交项目、调度队列与等待、同步心跳、微信跟进数、服务与备份计划。无账号、联系人或正文。"""
     result = {
         "checked": stamp(time.time()),
         "mode": "local_simulation",
@@ -87,6 +87,7 @@ def social_health() -> dict:
             sqlite3.connect((LOCAL / "archive.sqlite3").as_uri() + "?mode=ro", uri=True, timeout=2)
         ) as db:
             from beeper_personal.social_grants import automatic_writes
+            from beeper_personal.social_poll import scheduler
 
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
@@ -102,6 +103,7 @@ def social_health() -> dict:
                 "alive": 0 <= time.time() - int(meta.get("heartbeat") or 0) < 120,
                 "error": bool(meta.get("last_error")),
             }
+            result["scheduler"] = scheduler(db)
             result["bound"] = db.execute("select count(*) from people").fetchone()[0]
             result["wechat_chats"] = db.execute(
                 "select count(*) from chats join accounts using(account_id) where network='WeChat'"
@@ -171,6 +173,7 @@ def social_capabilities() -> dict:
                 "capabilities",
                 "decisions",
                 "lifecycle",
+                "scheduler",
                 "audit",
                 "control",
             )

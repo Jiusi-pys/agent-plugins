@@ -1,15 +1,14 @@
-"""Thirty-second private-chat reconciliation by the existing archive reader.
+"""Adaptive private-chat reconciliation by the existing archive reader.
 
 Only an uninterrupted head read that starts after the deadline counts. Do not
 reuse chats.last_sync: history scans and continuation pages also update it.
 """
 
 import time
-from collections import OrderedDict
 
-from .followup_rules import TRIAGE_EXCLUSIONS
+from . import social_scheduler as schedule
 
-INTERVAL = 30
+INTERVAL = schedule.INTERVALS[2]
 MAX_AGE_MS = 45_000
 
 
@@ -30,6 +29,8 @@ def ensure(db):
         FOREIGN KEY(account_id,chat_id,message_id) REFERENCES messages(account_id,chat_id,id)) WITHOUT ROWID""")
     db.execute("""CREATE INDEX IF NOT EXISTS social_poll_peers
         ON messages(account_id,sender_id,chat_id) WHERE deleted=0 AND is_sender=0""")
+
+    schedule.ensure(db)
 
 
 def _has(db, name):
@@ -89,7 +90,12 @@ def stats(db, now_ms=None):
         if online
         else 0
     )
+    extra = {}
+    if active and _has(db, "social_schedule"):
+        queued, overdue = schedule.backlog(db, now_ms)
+        extra = {"strategy": "adaptive", "queued": queued, "overdue": overdue}
     return {
+        **extra,
         "interval_seconds": INTERVAL,
         "enabled": active,
         "online": online,
@@ -99,49 +105,16 @@ def stats(db, now_ms=None):
     }
 
 
-def _targets(db):
-    # Start at the small identity table, not at every archived conversation.
-    excluded = tuple(TRIAGE_EXCLUSIONS)
-    return [
-        tuple(row)
-        for row in db.execute(
-            f"""
-        SELECT DISTINCT i.account_id,m.chat_id FROM identities i
-        CROSS JOIN messages m INDEXED BY social_poll_peers
-        JOIN chats c ON c.account_id=m.account_id AND c.id=m.chat_id
-        JOIN accounts a ON a.account_id=m.account_id
-        WHERE m.account_id=i.account_id AND m.sender_id=i.sender_id
-        AND m.is_sender=0 AND m.deleted=0 AND c.active=1 AND c.kind='single'
-        AND a.network='WeChat' AND NOT EXISTS(
-          SELECT 1 FROM person_tags t WHERE t.person_id=i.person_id
-          AND t.tag_id IN ({",".join("?" for _ in excluded)}))
-        ORDER BY i.account_id,m.chat_id""",
-            excluded,
-        )
-    ]
+class Poll(schedule.Dispatch):
+    """Share the reader, account checks and pagination machinery with the archive."""
 
-
-class Poll:
-    """Scheduling only. All HTTP operations, retries and cursors still belong to Sync."""
-
-    def __init__(self, db):
-        self.db = db
-        self.ready = OrderedDict()
-        self.reset()
-
-    def reset(self):
-        self.ready.clear()
-        self.next_cycle = self.next_check = 0
-        if enabled(self.db):
-            with self.db:
-                self.db.execute("UPDATE social_polls SET checked_ms=NULL WHERE checked_ms IS NOT NULL")
-
-    def invalidate(self, key, ids=()):
+    def invalidate(self, key, ids=(), *, now_ms):
         if enabled(self.db):
             with self.db:
                 self.db.execute(
                     "UPDATE social_polls SET checked_ms=NULL WHERE account_id=? AND chat_id=?", key
                 )
+                self.wake(key, now_ms, "实时消息")
                 self.db.executemany(
                     """INSERT OR IGNORE INTO social_poll_pending
                     SELECT account_id,chat_id,?,EXISTS(SELECT 1 FROM messages
@@ -150,63 +123,33 @@ class Poll:
                     [(mid, *key, mid, *key) for mid in ids if isinstance(mid, str) and mid],
                 )
 
-    def _cycle(self, now):
-        targets = _targets(self.db)
-        prior = set(map(tuple, self.db.execute("SELECT account_id,chat_id FROM social_polls")))
-        removed = prior.difference(targets)
-        with self.db:
-            self.db.executemany("DELETE FROM social_polls WHERE account_id=? AND chat_id=?", removed)
-            self.db.executemany(
-                "INSERT OR IGNORE INTO social_polls(account_id,chat_id) VALUES(?,?)", targets
-            )
-        for key in removed:
-            self.ready.pop(key, None)
-        self.ready.update(dict.fromkeys(targets))
-        # Pull monitored and unresolved conversations ahead of routine bound DMs.
-        priority = []
-        params = ()
-        if _has(self.db, "social_grants"):
-            priority.append("""SELECT account_id,chat_id FROM social_grants
-                WHERE revoked_ms IS NULL AND expires_ms>?""")
-            params = (now * 1000,)
-        if _has(self.db, "social_windows"):
-            priority.append("SELECT account_id,chat_id FROM social_windows WHERE state='open'")
-        if _has(self.db, "social_events"):
-            priority.append("""SELECT account_id,chat_id FROM social_events
-                WHERE phase NOT IN ('declined','cancelled','completed','review','expired')""")
-        if priority:
-            sql = " UNION ".join(priority)
-            for row in self.db.execute(sql, params):
-                if tuple(row) in self.ready:
-                    self.ready.move_to_end(tuple(row), last=False)
-        self.next_cycle = now + INTERVAL
-
     def next_key(self, sync, now):
-        if now >= self.next_check and enabled(self.db):
-            if now >= self.next_cycle:
-                self._cycle(now)
-            if _has(self.db, "social_windows"):
-                for row in self.db.execute(
-                    """SELECT DISTINCT p.account_id,p.chat_id
-                    FROM social_windows w JOIN social_polls p USING(account_id,chat_id)
-                    WHERE w.state='open' AND w.due_ms<=?
-                    AND (p.attempt_ms IS NULL OR p.attempt_ms<w.due_ms)""",
-                    (now * 1000,),
-                ):
-                    key = tuple(row)
-                    self.ready[key] = None
-                    self.ready.move_to_end(key, last=False)
-            self.next_check = now + 1
-        while self.ready:
-            key, _ = self.ready.popitem(last=False)
-            if key in sync.keys.get(key[1], ()) and sync.retries.get(key, (0,))[0] <= now:
+        if not enabled(self.db):
+            return None
+        self.tick(now * 1000)
+        # Unknown/disconnected chats may not be in the current account catalog.
+        # Leave the rest of the queue runnable even while one account is unavailable.
+        for _ in range(32):
+            key = self.pick(now * 1000)
+            if key is None:
+                return None
+            due = sync.retries.get(key, (0,))[0]
+            if key in sync.keys.get(key[1], ()) and due <= now:
                 return key
+            target = max(due, now + 5) * 1000
+            with self.db:
+                self.db.execute(
+                    """UPDATE social_schedule SET queued_ms=NULL,
+                  next_poll_ms=?,retry_ms=? WHERE account_id=? AND chat_id=?""",
+                    (target, target, *key),
+                )
         return None
 
-    def start(self, key, now):
-        if not enabled(self.db):
+    def start(self, key, now, started_ms=None):
+        if not enabled(self.db) or key not in self.managed:
             return False
         with self.db:
+            self.begin(key, started_ms if started_ms is not None else now * 1000)
             return (
                 self.db.execute(
                     """UPDATE social_polls SET checked_ms=NULL,attempt_ms=?
@@ -290,13 +233,20 @@ class Poll:
         if pending:
             for (mid,) in pending:
                 sync.edits[(key, mid)] = None
-            return
+            return "partial"
         if sync.ws != "online" or sync.force_heads or not _online(self.db, sync.store.now() * 1000):
-            return
+            return "offline"
         with self.db:
-            self.db.execute(
+            updated = self.db.execute(
                 """UPDATE social_polls SET checked_ms=attempt_ms
                 WHERE account_id=? AND chat_id=?
-                AND EXISTS (SELECT 1 FROM accounts WHERE account_id=? AND error IS NULL)""",
-                (*key, key[0]),
+                AND EXISTS (SELECT 1 FROM accounts WHERE account_id=? AND error IS NULL)
+                AND EXISTS (SELECT 1 FROM social_schedule WHERE account_id=? AND chat_id=? AND interrupted=0)""",
+                (*key, key[0], *key),
             )
+        return "ok" if updated.rowcount else "offline"
+
+
+def scheduler(db, person_id=None, *, private=False, now_ms=None):
+    now = time.time_ns() // 1_000_000 if now_ms is None else now_ms
+    return schedule.summary(db, person_id, private, now, stats(db, now))

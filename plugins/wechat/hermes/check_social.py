@@ -58,10 +58,22 @@ async def check():
             or lifecycle["audit"]["path"] != "/audit"
             or lifecycle["audit"]["automatic_writes"] != lifecycle["automatic_writes"]
             or lifecycle["mode"] != ("apple" if lifecycle["automatic_writes"] else "simulation")
-            or lifecycle["poll"]["interval_seconds"] != 30
+            or lifecycle["poll"].get("strategy") != "adaptive"
         ):
             raise RuntimeError("Unexpected lifecycle policy")
         print("Context worker alive:", lifecycle.get("worker_alive"), lifecycle["mode"])
+        overview = await session.call_tool("list_wechat_rules", {"scheduler": True})
+        if overview.isError:
+            raise RuntimeError("Cannot query the check queues")
+        stats = overview.structuredContent["scheduler"]
+        if (
+            not stats["enabled"]
+            or "rows" in stats
+            or [(q["interval_seconds"], q["wait_seconds"]) for q in stats["queues"]]
+            != [(0, 1), (15, 3), (30, 8), (120, 30), (900, 120), (3600, 300)]
+        ):
+            raise RuntimeError("Unexpected scheduler policy")
+        print("Adaptive check queues:", len(stats["queues"]), "tracked:", stats["tracked"])
         policy = rules["inbox_policy"]
         if (
             policy["relation_modes"] != modes

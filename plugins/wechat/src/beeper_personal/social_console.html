@@ -266,6 +266,44 @@ dialog .text{background:white}
   .auditTabs a{min-height:40px}
   .auditRef{min-height:34px;padding-inline:8px}
 }
+.schedule .metrics{margin-bottom:0}
+.queueLanes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:9px}
+.queueLane{display:grid;align-content:start;justify-content:stretch;gap:6px;text-align:left;padding:13px;min-width:0;font-size:13px;border-radius:12px}
+.queueLane[aria-pressed=true]{border-color:var(--green);box-shadow:inset 0 0 0 1px var(--green);background:#eefaf5}
+.queueLane .row{gap:5px}
+.queueLane b{font-size:21px}
+.queueLane small{font-size:12px;font-weight:400}
+.queueLane .badge{padding:2px 6px}
+.queueLane>*{min-width:0}
+.schedule .panel{min-width:0}
+.queueHead{padding:14px 18px 0}
+.queueHead h2{font-size:17px}
+.queueHead+.toolbar{padding-top:11px}
+.queueTable{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left}
+.queueTable th{background:#f7f9f8;color:var(--sub);font-size:13px;font-weight:500}
+.queueTable th,.queueTable td{padding:11px 9px;border-bottom:1px solid #eaf0ec}
+.queueTable tr>*:first-child{width:25%;padding-left:18px}
+.queueTable tr>*:last-child{width:18%;padding-right:18px}
+.queueTable tbody tr:last-child td{border-bottom:none}
+.queueTable td small{display:block;margin-top:2px}
+.queueTable td .row{gap:6px}
+.queueTable .badge{white-space:normal}
+.queueTable tr.flagged{background:#fffbf6}
+.queueTable .late{color:#a83938}
+.queueTable .empty{min-height:135px}
+@media(max-width:1320px){.queueLanes{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:740px){
+  .queueLanes{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .queueLane{padding:10px;gap:4px}
+  .queueHead{padding:12px 12px 0}
+  .queueTable,.queueTable tbody{display:block}
+  .queueTable thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .queueTable tr{display:grid;grid-template-columns:1fr 1fr;padding:12px;gap:9px;border-bottom:1px solid var(--line)}
+  .queueTable tr>*:first-child,.queueTable tr>*:last-child,.queueTable td{min-width:0;width:auto;padding:0;border:0}
+  .queueTable td:first-child{grid-column:1/-1}
+  .queueTable td:not(:first-child)::before{content:attr(data-label);display:block;color:var(--sub);font-size:12px}
+  .queueTable td small{font-size:12px}
+}
 </style>
 </head>
 <body>
@@ -302,19 +340,21 @@ const pages={
   decisions:['共治记录','','查看最近 100 条来信的分析结果、跟进事项与 Telegram 上报状态。'],
   audit:['决策审计','','核对每次判断使用的对话、事件变化、动作建议与执行结果。'],
   lifecycle:['事件与授权','','查看双向对话中的事件、回复计时和执行记录。按私聊授权本地模拟或自动写入 Apple 提醒。'],
+  scheduler:['检查调度','','新消息和到期任务会优先检查。其他私聊依据待办状态和近期活动调整频率。'],
   capabilities:['外部能力','Capabilities','核对每项能力的作用范围、审批要求和可用状态。'],
   control:['控制中心','','核对待审批的请求，管理已授权的规则和预约。']
 };
 const stages=['users','events','actions','hooks'];
 const by=id=>document.getElementById(id);
 const page=location.pathname==='/'?'flows':location.pathname.slice(1);
-const isControl=page==='control',isLife=page==='lifecycle',isAudit=page==='audit';
+const isControl=page==='control',isLife=page==='lifecycle',isAudit=page==='audit',isScheduler=page==='scheduler';
 const icons={
   flows:'M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h6q2 0 2 2v4.5M7 10v7h8',
   users:'M14 21v-2a6 6 0 0 0-12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 4a4 4 0 0 1 0 7m1 3q5 1 5 7',
   events:'M2 12h5l3-8 4 16 3-8h5',
   actions:'M14 2 4 14h7l-1 8 10-12h-7Z',
   hooks:'m7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16',
+  scheduler:'M3 5h14M3 11h9M3 17h6M22 16a5 5 0 1 1-10 0 5 5 0 1 1 10 0M17 13v3l2 1',
   lifecycle:'M12 3a9 9 0 1 1-9 9M12 7v5l3 2M3 4v4h4M3 8q2-4 5-4',
   audit:'M15 5V3H4v18h11v-3M7 7h4M7 11h2M7 15h2M21 21l-3-4M19 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   decisions:'M5 3h14v18H5zM8 8l1 1 2-2M14 8h2M8 14l1 1 2-2M14 14h2',
@@ -1031,9 +1071,11 @@ function lifecycleRecords(section,title,rows,hint){
 function lifecyclePage(data,prior){
   const poll=data.poll||{};
   const summary=div('panel pad stack',
-    div('row spread',div('row',icon('refresh',20),el('h2','','每 '+(poll.interval_seconds||30)+' 秒轮询')),
+    div('row spread',div('row',icon('refresh',20),el('h2','','私聊增量检查')),
       badge(!poll.enabled?'未启用':poll.online?'连接正常':'等待连接',poll.online?'green':'gold')),
-    div('row spread',small('已核对 '+(poll.verified??0)+' / '+(poll.tracked??0)+' 个私聊'),
+    div('row spread',small('跟踪 '+(poll.tracked??0)+' 个私聊 · 近 45 秒核对 '+(poll.verified??0)+' 个'),
+      link('scheduler','查看检查队列 →')),
+    div('row spread',small('排队 '+(poll.queued??0)+' · 超时 '+(poll.overdue??0)),
       small(poll.last_checked_ms?'最近核对 '+stamp(poll.last_checked_ms):'尚无核对记录')));
   const shortcut=button('管理个人授权 ↓',()=>by('grantForm').scrollIntoView({block:'start'}),'ghost lifeJump');
   summary.append(div('row spread',small((data.worker_alive?'分析运行中':'等待分析心跳')+' · 待分析 '+(data.backlog??0)+' 条'),shortcut));
@@ -1339,6 +1381,134 @@ async function loadAudit(){
     }
   }
 }
+const queueColors={P0:'red',P1:'gold',P2:'blue',P3:'green',P4:'purple',P5:''};
+const queueStates={scheduled:'等待下轮',queued:'排队中',checking:'检查中',backoff:'等待重试'};
+const checkResults={ok:'已核对',retry:'重试',partial:'待补齐',offline:'离线'};
+function waitText(ms){
+  if(ms==null)return '—';
+  if(ms<1000)return ms===0?'0 秒':Math.ceil(ms)+' 毫秒';
+  if(ms<60000)return (Math.round(ms/100)/10)+' 秒';
+  if(ms<3600000)return Math.floor(ms/60000)+' 分 '+Math.floor(ms%60000/1000)+' 秒';
+  return Math.floor(ms/3600000)+' 小时 '+Math.floor(ms%3600000/60000)+' 分';
+}
+const frequency=seconds=>seconds===0?'即时':seconds%60===0?duration(seconds*1000):seconds+' 秒';
+const clockText=ms=>ms==null?'—':stamp(ms).slice(5);
+function queueTable(label,columns,rows,hint){
+  if(!rows.length)return empty(hint,'');
+  const table=el('table','queueTable',el('thead','',el('tr','',...columns.map(c=>el('th','',c)))));
+  table.setAttribute('aria-label',label);
+  const body=el('tbody');
+  for(const [flagged,...cells] of rows){
+    body.append(el('tr',flagged?'flagged':'',...cells.map((value,i)=>{
+      const cell=el('td','',value);
+      cell.dataset.label=columns[i];
+      return cell;
+    })));
+  }
+  table.append(body);
+  return table;
+}
+function queueRecord(r){
+  const waiting=r.status==='queued';
+  const wait=waiting?waitText(r.waiting_ms):waitText(r.last_wait_ms);
+  const name=div('',div('row',badge(r.priority,queueColors[r.priority]),strong(r.alias)),small(r.reason));
+  return [r.overdue,name,
+    div('',r.overdue?badge('排队超时','red'):badge(queueStates[r.status]||r.status,waiting?'gold':''),
+      small(r.deadline_ms?'截止 '+clockText(r.deadline_ms):r.interval_seconds?'每 '+frequency(r.interval_seconds)+' 检查':'到期或有变更即查')),
+    div('',span(r.overdue?'late':'',(waiting?'已等 ':'上次 ')+wait),small('目标 '+frequency(r.wait_seconds)+' 内')),
+    clockText(r.last_checked_ms),
+    div('',r.status==='checking'?'正在检查':waiting?'已入队':clockText(r.next_poll_ms),
+      r.queued_ms?small('入队 '+clockText(r.queued_ms)):null)];
+}
+function historyRecord(r){
+  return [false,div('',div('row',badge(r.priority,queueColors[r.priority]),strong(r.alias)),small(r.reason)),
+    clockText(r.at_ms),waitText(r.wait_ms),waitText(r.duration_ms),
+    badge(checkResults[r.result]||r.result,r.result==='ok'?'green':'gold')];
+}
+function buildScheduler(){
+  const summary=div('stack'),lanes=div('queueLanes'),loadStats=div('row spread'),records=div(''),pager=div('row spread pager');
+  const historyBox=div('panel'),query=el('input'),total=small('');
+  query.type='search';query.autocomplete='off';query.placeholder='搜索联系人或调度原因';
+  query.setAttribute('aria-label',query.placeholder);
+  const states=select('检查状态',[['','所有状态'],['overdue','排队超时'],...Object.entries(queueStates)]);
+  const size=20;
+  let data,offset=0,lane='';
+  const reset=button('清除筛选',()=>{lane='';states.value='';query.value='';filter();},'ghost');
+  const toolbar=div('toolbar row spread',el('label','search',icon('search'),query),div('filters',states,reset));
+  const filterNote=small('');
+  const heading=div('queueHead',div('row spread',el('h2','','私聊检查计划'),total),filterNote);
+  const body=div('panel',heading,toolbar,records,pager);
+  const reasons={
+    P0:'实时消息、到期任务和执行前复核优先检查。',
+    P1:'跟踪回复计时、待勾选提醒、待执行动作及临近截止的事项。',
+    P2:'跟踪还需观察的事件和本地未结事项。',
+    P3:'最近 15 分钟内有聊天活动。',
+    P4:'最近 7 天内有活动，已安静至少 15 分钟。',
+    P5:'至少 7 天未聊天，收到新消息仍会立即响应。'
+  };
+  const hint=small('检查间隔决定多久复查一次。排队目标从入队算到开始检查，队列空闲时可立即处理，服务繁忙时可能超时。点击队列查看对应私聊。');
+  by('content').replaceChildren(div('stack schedule',summary,div('panel pad stack',loadStats,lanes,hint),body,historyBox));
+  function draw(){
+    const q=query.value.toLowerCase().trim(),state=states.value;
+    const selected=(data.rows||[]).filter(r=>(!lane||r.priority===lane)
+      && (!state||(state==='overdue'?r.overdue:state===r.status))
+      && (!q||[r.alias,r.priority,r.reason].join(' ').toLowerCase().includes(q)));
+    reset.hidden=!(lane||state||query.value);
+    filterNote.hidden=!lane;
+    filterNote.textContent=reasons[lane]||'';
+    offset=Math.min(offset,Math.max(0,Math.floor((selected.length-1)/size)*size));
+    total.textContent=(lane?lane+' · ':'')+'共 '+selected.length+' 个私聊';
+    records.replaceChildren(queueTable('私聊检查计划',['私聊与原因','检查状态','排队用时','上次核对','下次检查'],
+      selected.slice(offset,offset+size).map(queueRecord),reset.hidden?'暂无已调度私聊':'没有匹配的私聊，可清除筛选后重试'));
+    pager.hidden=selected.length<=size;
+    if(!pager.hidden){
+      function move(step){offset+=step*size;draw();heading.scrollIntoView({block:'start'});}
+      const prev=button('上一页',()=>move(-1)),next=button('下一页',()=>move(1));
+      prev.disabled=offset===0;next.disabled=offset+size>=selected.length;
+      pager.replaceChildren(prev,small((offset/size+1)+' / '+Math.ceil(selected.length/size)),next);
+    }
+    for(const btn of lanes.children)btn.setAttribute('aria-pressed',String(btn.dataset.lane===lane));
+  }
+  function filter(){offset=0;draw();}
+  query.oninput=states.onchange=filter;
+  function metric(name,n,k){return div('panel metric',tile(k),span('',small(name),el('b','',n)));}
+  return next=>{
+    data=next;
+    const linkState=!data.enabled?'调度未启用':data.online?'同步在线':'等待恢复连接';
+    const saved=data.checks_saved_pct;
+    const estimate=saved==null?'暂缺可比数据':'相比全部私聊每 30 秒检查一次，预计'+(saved<0?'增加 ':'减少 ')+Math.abs(saved).toFixed(1)+'% 的检查';
+    summary.replaceChildren(
+      div('metrics',metric('调度私聊',data.tracked,'users'),metric('排队中',data.queued,'events'),
+        metric('排队超时',data.overdue,'hooks'),metric('近 1 小时检查',data.checks_hour,'actions')),
+      div('row spread',div('row',badge(linkState,data.online?'green':'gold'),small('近 45 秒核对 '+data.fresh+' 个私聊')),
+        link('lifecycle','查看计时和提醒 →')));
+    loadStats.replaceChildren(el('h2','','检查队列'),small('近 1 小时 · 平均等待 '+waitText(data.avg_wait_ms)+' · 最长等待 '+waitText(data.max_wait_ms)));
+    for(const q of data.queues){
+      const k=q.priority;
+      let btn=lanes.querySelector('[data-lane="'+k+'"]');
+      if(!btn){
+        btn=button('',()=>{lane=lane===k?'':k;filter();},'queueLane');
+        btn.dataset.lane=k;
+        lanes.append(btn);
+      }
+      btn.replaceChildren(span('row',badge(k,queueColors[k]),strong(q.label)),
+        span('row',el('b','',q.tracked),small('个私聊')),
+        span('',q.interval_seconds?'每 '+frequency(q.interval_seconds)+' 检查':'有变更即查'),
+        span('','排队目标 '+frequency(q.wait_seconds)),
+        small('排队 '+q.queued+' · 超时 '+q.overdue),
+        small('最长已等 '+(q.queued?waitText(q.oldest_wait_ms):'—')),
+        small('近 1 小时 '+q.checks_hour+' 次'));
+    }
+    draw();
+    historyBox.replaceChildren(div('row spread toolbar',el('h2','','最近检查记录'),
+        small('近 1 小时 · 平均耗时 '+waitText(data.avg_duration_ms)+' · 异常 '+data.errors_hour+' 次')),
+      queueTable('最近检查记录',['私聊与原因','检查时间','排队用时','检查耗时','结果'],
+        (data.recent||[]).map(historyRecord),'暂无检查记录'),
+      div('pager',small(estimate)));
+  };
+}
+let renderScheduler;
+let schedulerRefresh=10000;
 async function load(poll=false){
   if(isAudit)return loadAudit();
   if(loading || saving || by('approval').open) return;
@@ -1346,13 +1516,24 @@ async function load(poll=false){
   const n=++sequence;
   if(!poll) by('refresh').disabled=true;
   try{
+    if(isScheduler){
+      const data=await api('scheduler');
+      if(n!==sequence)return;
+      renderScheduler??=buildScheduler();
+      renderScheduler(data);
+      schedulerRefresh=data.tracked>500?60000:data.tracked>100?30000:10000;
+      by('stamp').textContent='北京时间 · '+stamp(data.now_ms)+' 更新';
+      by('foot').textContent='本页每 '+schedulerRefresh/1000+' 秒刷新调度快照。刷新不触发聊天检查。';
+      status('');
+      return;
+    }
     if(isLife){
       const data=await api('lifecycle');
       if(n!==sequence || by('approval').open) return;
       lifecyclePage(data,control);
       control=data;
       by('stamp').textContent='北京时间 · '+stamp(data.now_ms)+' 更新';
-      by('foot').textContent='每 30 秒刷新。事件、计时和动作各展示最近 30 条。';
+      by('foot').textContent='本页每 30 秒刷新展示数据。事件、计时和动作各展示最近 30 条。';
       if(!poll) status('');
       return;
     }
@@ -1399,12 +1580,16 @@ window.addEventListener('hashchange',()=>{
   if(!view || saving) return;
   if(isControl) load();else by('content').replaceChildren(catalogue());
 });
-if(isControl || isLife){
-  setInterval(()=>{if(!document.hidden) load(true);},isLife?30000:15000);
+if(isControl || isLife) setInterval(()=>{if(!document.hidden) load(true);},isLife?30000:15000);
+if(isControl || isLife || isScheduler){
   document.addEventListener('visibilitychange',()=>{if(!document.hidden) load(true);});
 }
 by('nav').querySelector('[aria-current]')?.scrollIntoView({block:'nearest',inline:'center'});
-load();
+async function nextSnapshot(){
+  if(!document.hidden)await load(true);
+  setTimeout(nextSnapshot,schedulerRefresh);
+}
+load().then(()=>{if(isScheduler)setTimeout(nextSnapshot,schedulerRefresh);});
 </script>
 </body>
 </html>

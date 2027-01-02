@@ -454,11 +454,26 @@ def register_management(mcp, path, *, writable):
             return _profile(db, board.relationships(db), person_id)
 
     @mcp.tool(annotations=READ)
-    def list_wechat_rules(person_id: Person | None = None) -> dict[str, Any]:
-        """查询 inbox_policy、平级关系、事件模板和 lifecycle 轮询状态。可指定 person_id 核对事件、计时与个人模拟或 Apple 持续授权。"""
+    def list_wechat_rules(
+        person_id: Person | None = None, scheduler: StrictBool = False
+    ) -> dict[str, Any]:
+        """查询 inbox_policy、平级关系、事件模板及 lifecycle。指定 person_id 核对事件、计时和 Apple 持续授权。
+        scheduler=true 时只查调度队列、间隔和排队等待，附 person_id 可查该私聊状态。不会触发检查。"""
         with _connection(path) as db:
+            from . import social_poll
             from .social_lifecycle import overview
 
+            if scheduler:
+                if (
+                    person_id is not None
+                    and not db.execute(
+                        """SELECT 1 FROM identities JOIN accounts USING(account_id)
+                       WHERE person_id=? AND network='WeChat'""",
+                        (person_id,),
+                    ).fetchone()
+                ):
+                    raise ValueError("找不到已绑定的微信联系人")
+                return {"scheduler": social_poll.scheduler(db, person_id)}
             catalog = board.relationships(db)
             result = {
                 "lifecycle": overview(db, person_id, limit=10)
@@ -475,6 +490,26 @@ def register_management(mcp, path, *, writable):
             }
             if person_id is not None:
                 result.update(_profile(db, catalog, person_id))
+            # Existing clients can inspect the lanes even with a cached tool schema.
+            poll = result["lifecycle"]["poll"]
+            if poll.get("strategy") == "adaptive":
+                report = social_poll.scheduler(db, person_id)
+                poll["queues"] = [
+                    {
+                        k: q[k]
+                        for k in (
+                            "priority",
+                            "interval_seconds",
+                            "wait_seconds",
+                            "tracked",
+                            "queued",
+                            "overdue",
+                        )
+                    }
+                    for q in report["queues"]
+                ]
+                if person_id:
+                    poll["personal"] = report["personal"]
             return result
 
     @mcp.tool(annotations=READ)
