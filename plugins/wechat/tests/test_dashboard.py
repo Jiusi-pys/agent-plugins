@@ -82,3 +82,46 @@ def test_only_same_owner_and_same_origin_can_mutate(archive, monkeypatch):
                 assert "merge_candidates" not in item
                 call(client, "get_wechat_followup", READER, fail=True, followup_id=999)
     assert not q.jobs()
+
+
+def test_relationships_view_does_not_read_tasks_and_prevents_stale_saves(archive, monkeypatch):
+    root = "http://127.0.0.1:8765"
+    headers = {"origin": root, "X-Wechat-Dashboard": "1"}
+    with TestClient(dashboard.create_app(archive), base_url=root) as client:
+        assert client.get("/relationships").status_code == 403
+        monkeypatch.setattr(dashboard, "owner", lambda *_: True)
+        assert client.get("/relationships", headers={"host": "example.org"}).status_code == 403
+        result = client.get("/relationships")
+        assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+        assert "关系管理" in client.get("/").text
+        assert (
+            client.get(
+                "/api/state?scope=relationships", headers={"origin": "https://example.org"}
+            ).status_code
+            == 403
+        )
+
+        def get():
+            return client.get("/api/state?scope=relationships").json()
+
+        def save(**fields):
+            return client.post(
+                "/api/change",
+                json={"op": "person", "alias": "新朋友", "primary_tag": "family", **fields},
+                headers=headers,
+            )
+
+        state = get()
+        assert set(state) == {"people", "events", "tags", "candidates"}
+        assert next(t for t in state["tags"] if t["tag_id"] == "silent")["muted"] == 1
+        assert "text" not in state["candidates"][0] and len(state["candidates"]) == 1
+        reply = next(e for e in state["events"] if e["event_id"] == "reply_needed")
+        assert reply["tag_wait_ms"]["family"] == 3600000 and reply["default_wait_ms"] == 7200000
+        pid = save(msg_pk=1).json()["person_id"]
+        old = get()["people"][0]["rule_version"]
+        assert save(person_id=pid).status_code == 400
+        assert save(person_id=pid, rule_version=old, muted=True, tags=["course_team"]).status_code == 200
+        assert save(person_id=pid, rule_version=old, alias="过期提交").status_code == 400
+        current = get()["people"][0]
+        assert current["alias"] == "新朋友" and current["muted"] and current["rule_version"] != old
+        assert client.get("/api/state").json()["people"] == get()["people"]

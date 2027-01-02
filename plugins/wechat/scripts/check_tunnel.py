@@ -102,10 +102,19 @@ with tempfile.TemporaryDirectory() as d:
         assert report["poll_ok"] and report["initialized"] and report["can_confirm"]
         listing = replies[1]["result"]["tools"]
         names = {tool["name"] for tool in listing}
-        followups = {"list_wechat_followups", "get_wechat_followup"}
+        followups = {
+            "list_wechat_followups",
+            "get_wechat_followup",
+            "list_wechat_contacts",
+            "get_wechat_contact",
+            "list_wechat_rules",
+            "list_wechat_sources",
+            "manage_wechat_contact",
+            "manage_wechat_followup",
+        }
         enabled = "WeChat" in (Path.home() / ".config/beeper-personal/networks").read_text().split()
         assert (names & followups) == (followups if enabled else set())
-        assert len(listing) == len(names) == report["tools"] == (19 if enabled else 17)
+        assert len(listing) == len(names) == report["tools"] == (25 if enabled else 17)
         for reply in replies[2:]:
             assert not reply["result"]["isError"]
             obj = reply["result"]["structuredContent"]

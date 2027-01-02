@@ -29,6 +29,18 @@ async def check(role):
         if "wechat_followups" in archive.structuredContent:
             assert archive.structuredContent["wechat_followups"]["mode"] == "local_simulation"
             assert {"list_wechat_followups", "get_wechat_followup"} <= names
+            assert {
+                "list_wechat_contacts",
+                "get_wechat_contact",
+                "list_wechat_rules",
+                "list_wechat_sources",
+            } <= names
+            manage = {"manage_wechat_contact", "manage_wechat_followup"}
+            assert names & manage == (manage if role == "write" else set())
+            rules = await session.call_tool("list_wechat_rules", {})
+            assert not rules.isError and rules.structuredContent["events"]
+            contacts = await session.call_tool("list_wechat_contacts", {"limit": 1, "status": "bound"})
+            assert not contacts.isError and contacts.structuredContent["total"] >= 0
             panel = await session.call_tool("list_wechat_followups", {"limit": 1})
             if panel.isError or panel.structuredContent["health"]["simulated"] is not True:
                 raise RuntimeError("Local follow-up simulation unavailable")

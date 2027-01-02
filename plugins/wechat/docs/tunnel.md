@@ -16,7 +16,7 @@ scripts/tunnel.sh install
 scripts/tunnel.sh check
 ```
 
-`check` 使用临时假密钥和仅回环可达的模拟控制端，拉起已校验的官方客户端和本机实际 MCP，确认工具清单（启用微信时共 19 个）及 worker、sync 心跳，不会发消息。它不能证明实际工作区已连通。
+`check` 使用临时假密钥和仅回环可达的模拟控制端，拉起已校验的官方客户端和本机实际 MCP，确认工具清单（启用微信时共 25 个）及 worker、sync 心跳，不会发消息。它不能证明实际工作区已连通。
 
 ## 连接和验收
 
@@ -39,5 +39,5 @@ systemctl --user is-active beeper-personal-tunnel.service
 ```
 
 - poll_ok 与 child_running 均为 true 表示客户端当前成功轮询且子进程在运行。首次长轮询可等待几十秒。401、403 或 404 时核查 ID、权限和组织归属。
-- ChatGPT 发现工具后检查 initialized 为 true，启用微信时，读写模式 tools 为 19、can_confirm 为 true，只读模式 tools 为 14。禁用微信时分别为 17 和 12。服务或子进程重启后需重新初始化。只看到 systemd active 或 readyz 成功不足以证明连接可用。
+- ChatGPT 发现工具后检查 initialized 为 true，启用微信时，读写模式 tools 为 25、can_confirm 为 true，只读模式 tools 为 18。禁用微信时分别为 17 和 12。服务或子进程重启后需重新初始化。只看到 systemd active 或 readyz 成功不足以证明连接可用。
 - 修改平台清单或重新登录 Beeper 后，重启 `beeper-personal-tunnel.service` 使其重新加载。若不再使用，执行 `scripts/tunnel.sh disable`，在 Platform 撤销密钥并移除隧道关联，在 ChatGPT 移除插件。停用不删除本地配置或取消此前已经确认的预约。

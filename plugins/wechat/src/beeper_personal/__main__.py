@@ -33,10 +33,25 @@ def main():
     read_only_modes = ("sync", *archive_jobs)
     parser.add_argument(
         "mode",
-        choices=("dashboard", "worker", "http", "stdio", "stdio-write", "remote", *read_only_modes),
+        choices=(
+            "dashboard",
+            "stdio-social",
+            "worker",
+            "http",
+            "stdio",
+            "stdio-write",
+            "remote",
+            *read_only_modes,
+        ),
     )
     args = parser.parse_args()
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.mode == "stdio-social":
+        from .server import build_social
+
+        if "WeChat" not in (CONFIG / "networks").read_text().splitlines():
+            parser.exit(1, "WeChat is not enabled on this host.")
+        return build_social(DATA / "archive.sqlite3").run(transport="stdio")
     if args.mode == "dashboard":
         import uvicorn
 

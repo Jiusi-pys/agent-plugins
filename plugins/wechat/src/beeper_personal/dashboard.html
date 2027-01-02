@@ -43,6 +43,8 @@ header{padding:23px 0 20px}
 .health small{display:block;font-size:12px}
 .good{color:var(--brand)}.late{color:var(--warm)}
 nav{gap:18px}
+nav a{display:inline-flex;align-items:center;gap:6px;color:var(--brand);font-weight:500;text-decoration:none;padding:9px 0 12px}
+nav a:hover{text-decoration:underline;text-underline-offset:5px}
 nav button,.tabs button{border:0;padding:9px 0 12px;border-radius:0;color:var(--sub);background:none}
 nav button{font-size:16px;gap:8px}
 nav button:hover,.tabs button:hover{background:none;color:var(--brand)}
@@ -193,13 +195,14 @@ body:has(dialog[open]){overflow:hidden}
   <aside id="side" class="stack">
     <section class="panel" id="list" aria-label="列表"></section>
     <section class="panel" id="tray" aria-label="本地模拟提醒"></section>
+    <section id="bridge" class="panel" aria-label="Apple 提醒事项连接" hidden></section>
   </aside>
   <section class="panel" id="detail" aria-label="详情" tabindex="-1">
     <div class="blank">正在读取本机跟进记录…</div>
   </section>
 </main>
 <footer class="row spread small">
-  <span>仅在本机处理，不发送微信消息或手机通知。</span>
+  <span>仅模拟提醒，不发送微信消息或手机通知。</span>
   <span id="updated">上海时间</span>
 </footer>
 </div>
@@ -395,6 +398,16 @@ function renderHealth() {
   by('health').replaceChildren(el('strong',h.online?'good':'late',span('dot'),status),
     small(h.heartbeat_ms ? '上次心跳 '+date(h.heartbeat_ms,true) : '等待服务心跳'));
   by('updated').textContent='上海时间 · '+date(Date.now())+' 刷新';
+  const bridge=by('bridge'), ek=data.eventkit;
+  bridge.hidden=!ek;
+  if (ek) {
+    const state=!ek.fresh?'等待复联':ek.authorized?'已授权':'待授权';
+    const label=ek.fresh && ek.authorized?'green':'amber';
+    const detail=ek.authorized?'识别到 '+ek.icloud_lists+' 个 iCloud 清单':'请在 Mac 上核对提醒事项权限';
+    bridge.replaceChildren(box('head row spread',el('h3','','Apple 提醒事项'),pill(state,label)),
+      box('pad',el('div','',detail),small('上次连接 '+date(ek.checked_ms,true)),
+        el('p','small','只读检查 · 不写入提醒')));
+  }
   const msgs=[];
   if (!h.online) msgs.push('同步尚未就绪，请核对最新聊天后再处理事项。');
   if (h.review_count) msgs.push('同步中有 '+h.review_count+' 条记录待核对。');
@@ -406,6 +419,9 @@ function render() {
   const peopleBtn = button('联系人',()=>switchView('people'),'','people');
   peopleBtn.append(pill(data.people.length,contacts?'green':'gray'));
   by('nav').replaceChildren(pressed(button('跟进事项',()=>switchView('items'),'','list'),!contacts),pressed(peopleBtn,contacts));
+  const manage=el('a','', '关系管理',icon('right',15));
+  manage.href='/relationships';
+  by('nav').append(manage);
   by('actions').replaceChildren();
   if (data.people.length) by('actions').append(button('补记漏报',()=>manualForm(),'quiet','edit'));
   if (data.people.length || contacts) by('actions').append(button('添加联系人',()=>personForm(),'primary','add'));
@@ -587,7 +603,7 @@ function contactList() {
   draw();
 }
 function profile(p) {
-  const heading=box('pad summary',box('row spread',el('h2','',p.alias),button('编辑规则',()=>personForm(p),'','edit')));
+  const heading=box('pad summary',box('row spread',el('h2','',p.alias),button('管理关系',()=>location.assign('/relationships#person='+encodeURIComponent(p.person_id)),'','edit')));
   const badges=box('row');
   if (p.primary_tag) badges.append(pill(tagName(p.primary_tag)+' · 主关系',relations[p.primary_tag]));
   for (const t of p.tags) if (t!==p.primary_tag) badges.append(pill(tagName(t)));
@@ -759,7 +775,7 @@ function personForm(p) {
     if (!p && !candidate) throw new Error('请选择一位历史私聊联系人。');
     if (!alias.value.trim()) throw new Error('请填写联系人别名。');
     const ids=mode=>subscriptions.filter(s=>s.value===mode).map(s=>s.name);
-    change({op:'person',...(p ? {person_id:p.person_id} : {msg_pk:candidate.msg_pk}),
+    change({op:'person',...(p ? {person_id:p.person_id,rule_version:p.rule_version} : {msg_pk:candidate.msg_pk}),
       alias:alias.value.trim(),primary_tag:primary.value,tags:selectedTags(),wait_minutes:wait.value?Number(wait.value):null,
       muted:mute.checked,include:ids('on'),exclude:ids('off')},p?'已保存个人规则':'联系人已绑定');
   });

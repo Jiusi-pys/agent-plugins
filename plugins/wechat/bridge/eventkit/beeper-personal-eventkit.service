@@ -1,0 +1,18 @@
+[Unit]
+Description=WeChat EventKit private availability check (aggregates only)
+After=beeper-personal-sync.service
+
+[Service]
+Type=simple
+ExecStartPre=/bin/bash %h/projects/beeper-personal/bridge/eventkit/tls.sh
+ExecStart=/usr/bin/python3 -I -B %h/projects/beeper-personal/bridge/eventkit/preview.py
+Restart=always
+RestartSec=30
+RuntimeMaxSec=7d
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

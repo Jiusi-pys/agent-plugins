@@ -1,5 +1,7 @@
 """Shared local board projections. Never copy chat bodies to follow-up or log tables."""
 
+import hashlib
+import json
 import sqlite3
 import time
 import uuid
@@ -120,33 +122,33 @@ def page(db, view="pending", offset=0, limit=100):
     return {"health": health(db), "items": items, "total": counts[view], "counts": counts}
 
 
-def _people(db):
-    people = []
-    for row in db.execute("SELECT * FROM people ORDER BY rowid"):
-        person = row["person_id"]
-        tags = db.execute(
-            "SELECT tag_id,is_primary FROM person_tags WHERE person_id=?", (person,)
-        ).fetchall()
-        exceptions = db.execute(
-            "SELECT event_id,enabled FROM person_subscriptions WHERE person_id=?", (person,)
-        ).fetchall()
-        people.append(
-            {
-                "person_id": person,
-                "alias": row["alias"],
-                "muted": bool(row["muted"]),
-                "tags": [t for t, _ in tags],
-                "primary_tag": next((t for t, p in tags if p), None),
-                "wait_minutes": row["wait_ms"] // 60000 if row["wait_ms"] else None,
-                "include": [e for e, a in exceptions if a],
-                "exclude": [e for e, a in exceptions if not a],
-            }
-        )
-    return people
+def _person(db, row):
+    person = row["person_id"]
+    tags = db.execute(
+        "SELECT tag_id,is_primary FROM person_tags WHERE person_id=? ORDER BY tag_id", (person,)
+    ).fetchall()
+    exceptions = db.execute(
+        "SELECT event_id,enabled,wait_ms FROM person_subscriptions WHERE person_id=? ORDER BY event_id",
+        (person,),
+    ).fetchall()
+    info = {
+        "person_id": person,
+        "alias": row["alias"],
+        "muted": bool(row["muted"]),
+        "tags": [t for t, _ in tags],
+        "primary_tag": next((t for t, p in tags if p), None),
+        "wait_minutes": row["wait_ms"] // 60000 if row["wait_ms"] else None,
+        "event_wait_ms": {e: w for e, _, w in exceptions if w is not None},
+        "include": [e for e, a, _ in exceptions if a],
+        "exclude": [e for e, a, _ in exceptions if not a],
+    }
+    # Optimistic concurrency shared by the main board and the dedicated editor.
+    info["rule_version"] = hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
+    return info
 
 
-def state(db, view="pending", offset=0):
-    payload = page(db, view, offset)
+def relationships(db):
+    """Project only editable relationships. Do not load chat bodies or tasks."""
     # Select a verified incoming identity, never infer a sender from a display name or own messages.
     candidates = _list(
         db,
@@ -158,30 +160,43 @@ def state(db, view="pending", offset=0):
         + """ AND c.active=1)
        SELECT msg_pk,name,chat_title,account_id,sender_id,person_id FROM ranked WHERE rn=1 ORDER BY ts DESC""",
     )
+    events = []
+    for event_id, name in EVENTS.items():
+        waits = dict(
+            db.execute(
+                "SELECT tag_id, wait_ms FROM tag_subscriptions WHERE event_id=? ORDER BY tag_id",
+                (event_id,),
+            )
+        )
+        default = db.execute(
+            "SELECT default_wait_ms FROM event_defs WHERE event_id=?", (event_id,)
+        ).fetchone()[0]
+        events.append(
+            {
+                "event_id": event_id,
+                "name": name,
+                "tag_ids": list(waits),
+                "default_wait_ms": default,
+                "tag_wait_ms": waits,
+            }
+        )
+    return {
+        "people": [_person(db, row) for row in db.execute("SELECT * FROM people ORDER BY rowid")],
+        "candidates": candidates,
+        "tags": _list(db, "SELECT tag_id,name,muted FROM tags ORDER BY rowid"),
+        "events": events,
+    }
+
+
+def state(db, view="pending", offset=0):
+    payload = page(db, view, offset)
     reminders = []
     for row in db.execute(
         ITEM + VISIBLE + " AND r.sync_state='simulated' AND f.state='pending' ORDER BY f.wake_ms"
     ):
         item = _item(row)
         reminders.append({**item, "ref": f"WX-{item['followup_id']:04d}"})
-    return {
-        **payload,
-        "people": _people(db),
-        "candidates": candidates,
-        "tags": _list(db, "SELECT tag_id,name FROM tags ORDER BY rowid"),
-        "events": [
-            {
-                "event_id": e,
-                "name": n,
-                "tag_ids": [
-                    x[0]
-                    for x in db.execute("SELECT tag_id FROM tag_subscriptions WHERE event_id=?", (e,))
-                ],
-            }
-            for e, n in EVENTS.items()
-        ],
-        "reminders": reminders,
-    }
+    return {**payload, **relationships(db), "reminders": reminders}
 
 
 def detail(db, fid):
@@ -250,13 +265,14 @@ def save_person(db, body, now):
     values = (alias.strip(), muted, wait * 60000 if wait else None)
     person = body.get("person_id")
     if person:
-        if (
-            not isinstance(person, str)
-            or not db.execute(
-                "UPDATE people SET alias=?,muted=?,wait_ms=? WHERE person_id=?", (*values, person)
-            ).rowcount
-        ):
+        if not isinstance(person, str):
             raise ValueError("该联系人不存在")
+        row = db.execute("SELECT * FROM people WHERE person_id=?", (person,)).fetchone()
+        if row is None:
+            raise ValueError("该联系人不存在")
+        if body.get("rule_version") != _person(db, row)["rule_version"]:
+            raise ValueError("联系人规则已更新，请刷新页面后重新核对")
+        db.execute("UPDATE people SET alias=?,muted=?,wait_ms=? WHERE person_id=?", (*values, person))
     else:
         candidate = db.execute(
             "SELECT m.account_id,m.sender_id,i.person_id" + INBOUND + " AND c.active=1 AND m.msg_pk=?",
@@ -276,10 +292,14 @@ def save_person(db, body, now):
     db.executemany(
         "INSERT INTO person_tags VALUES(?,?,?)", [(person, t, t == primary) for t in sorted(tags)]
     )
+    # Keep individual event timers when the edited subscription is retained.
+    waits = dict(
+        db.execute("SELECT event_id,wait_ms FROM person_subscriptions WHERE person_id=?", (person,))
+    )
     db.execute("DELETE FROM person_subscriptions WHERE person_id=?", (person,))
     db.executemany(
-        "INSERT INTO person_subscriptions(person_id,event_id,enabled) VALUES(?,?,?)",
-        [(person, e, e in include) for e in include | exclude],
+        "INSERT INTO person_subscriptions(person_id,event_id,enabled,wait_ms) VALUES(?,?,?,?)",
+        [(person, e, e in include, waits.get(e)) for e in include | exclude],
     )
     refresh_policy(db, person, now)
     return person
@@ -383,6 +403,14 @@ def _correct(db, body, fid, revision, now):
 
 
 def change(db, body):
+    with transaction(db):
+        return apply_change(db, body, milliseconds())
+
+
+def apply_change(db, body, now):
+    """Apply an editor operation inside the caller's existing transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("An active transaction is required")
     if not isinstance(body, dict) or body.get("op") not in (
         "person",
         "manual",
@@ -396,18 +424,16 @@ def change(db, body):
         "split",
     ):
         raise ValueError("请求格式不正确")
-    now = milliseconds()
     op = body.get("op")
-    with transaction(db):
-        if op == "person":
-            return {"ok": True, "person_id": save_person(db, body, now)}
-        if op == "manual":
-            return {"ok": True, "followup_id": manual(db, body, now)}
-        fid = positive(body.get("followup_id"))
-        if not db.execute("SELECT 1 " + VISIBLE + " AND f.followup_id=?", (fid,)).fetchone():
-            raise ValueError("找不到该事项")
-        revision = positive(body.get("revision"))
-        if op in ("merge", "split"):
-            return {"ok": True, "followup_id": _correct(db, body, fid, revision, now)}
-        operate(db, fid, revision, op, now, body.get("due_ms"))
-        return {"ok": True, "followup_id": fid}
+    if op == "person":
+        return {"ok": True, "person_id": save_person(db, body, now)}
+    if op == "manual":
+        return {"ok": True, "followup_id": manual(db, body, now)}
+    fid = positive(body.get("followup_id"))
+    if not db.execute("SELECT 1 " + VISIBLE + " AND f.followup_id=?", (fid,)).fetchone():
+        raise ValueError("找不到该事项")
+    revision = positive(body.get("revision"))
+    if op in ("merge", "split"):
+        return {"ok": True, "followup_id": _correct(db, body, fid, revision, now)}
+    operate(db, fid, revision, op, now, body.get("due_ms"))
+    return {"ok": True, "followup_id": fid}

@@ -1,0 +1,9 @@
+#!/bin/bash
+umask 077
+status="$HOME/.hermes/profiles/social/runtime/telegram-setup-status"
+mkdir -p "$(dirname "$status")"
+echo opened > "$status"
+/usr/bin/python3 -IB "$HOME/.hermes/profiles/social/scripts/setup_telegram.py"
+result=$?
+echo "$result" > "$status"
+if [ "$result" -eq 0 ]; then sleep 7; else read -r -p '按回车关闭。'; fi

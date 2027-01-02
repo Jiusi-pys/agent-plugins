@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "wechat",
-  "version": "0.7.0",
-  "description": "检索微信归档，查看待回复、待行动与本地模拟提醒，管理即时与预约消息。",
+  "version": "0.8.0",
+  "description": "查询微信归档，管理联系人、标签与跟进事项，预览并确认消息。",
   "author": {
     "name": "Jiusi-pys"
   },
@@ -11,8 +11,8 @@
     "com.openai": {
       "interface": {
         "displayName": "wechat",
-        "shortDescription": "微信归档与跟进事项",
-        "longDescription": "查询微信会话、历史归档、待回复和待行动。跟进提醒只在本机模拟。即时发送、预约或改期前展示完整预览，用户明确批准后确认。",
+        "shortDescription": "微信关系与事项管理",
+        "longDescription": "查询微信会话和本地归档，管理关系、标签、待回复和待行动。关系和事项变更先预览，经用户确认后保存。提醒只在本机模拟。消息发送和改期须另行预览并获得批准。",
         "developerName": "Jiusi-pys",
         "category": "Productivity",
         "defaultPrompt": [

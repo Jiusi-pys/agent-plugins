@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>WeChatReminderBridge</string>
+<key>CFBundleIdentifier</key><string>local.jiusi.wechat-eventkit</string>
+<key>CFBundleName</key><string>微信跟进桥</string>
+<key>CFBundleDisplayName</key><string>微信跟进桥</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSRemindersFullAccessUsageDescription</key><string>微信跟进桥仅核对提醒清单的可用数量。联调期间不读取提醒正文，不创建、修改或删除提醒。</string>
+<key>NSLocalNetworkUsageDescription</key><string>通过私网核对 Ubuntu 模拟提醒数量，交换授权状态和清单数量。</string>
+</dict></plist>

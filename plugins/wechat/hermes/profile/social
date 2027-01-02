@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if [ "$#" -eq 0 ]; then
+    exec "$HOME/.local/bin/hermes" -p social chat --in "$HOME/.hermes/profiles/social/workspace" -c social --create-if-missing
+fi
+exec "$HOME/.local/bin/hermes" -p social "$@"

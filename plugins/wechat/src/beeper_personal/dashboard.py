@@ -1,7 +1,10 @@
 """Same-user Linux loopback board, independent of the MCP HTTP and tunnel transports."""
 
+import json
 import os
 import sqlite3
+import time
+from datetime import datetime
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -38,13 +41,41 @@ def owner(client, port):
     return False
 
 
+def eventkit_status(folder):
+    """Only constrained bridge telemetry. Never return pairing data or list names."""
+    try:
+        status = json.loads((folder / "eventkit" / "status.json").read_text())
+        seen = datetime.fromisoformat(status["checked_at"])
+        if seen.tzinfo is None:
+            return None
+        n = status["icloud_lists"]
+        if type(n) is not int or not 0 <= n <= 99999 or status.get("write_enabled") is not False:
+            return None
+        return {
+            "checked_ms": int(seen.timestamp() * 1000),
+            "fresh": 0 <= time.time() - seen.timestamp() <= 360,
+            "authorized": status["authorization"] == "full",
+            "icloud_lists": n,
+            "write_enabled": False,
+        }
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return None
+
+
 def create_app(path, port=PORT):
-    html = Path(__file__).with_name("dashboard.html").read_text(encoding="utf8")
+    pages = {
+        route: Path(__file__).with_name(filename).read_text(encoding="utf8")
+        for route, filename in (("/", "dashboard.html"), ("/relationships", "relationships.html"))
+    }
 
     def query(route, params, body):
         with board.connect(path, write=route == "change") as db:
+            if route == "state" and params.get("scope") == "relationships":
+                return board.relationships(db)
             if route == "state":
-                return board.state(db, params.get("filter", "pending"), int(params.get("offset", 0)))
+                data = board.state(db, params.get("filter", "pending"), int(params.get("offset", 0)))
+                data["eventkit"] = eventkit_status(path.parent)
+                return data
             if route == "item":
                 return board.detail(db, int(params.get("id", 0)))
             if route == "messages":
@@ -62,7 +93,7 @@ def create_app(path, port=PORT):
         ):
             return PlainTextResponse("Forbidden", 403)
         if not name and request.method == "GET":
-            return HTMLResponse(html, headers=_HEADERS)
+            return HTMLResponse(pages[request.url.path], headers=_HEADERS)
         if name not in ("state", "item", "messages", "change") or (request.method == "POST") != (
             name == "change"
         ):
@@ -97,5 +128,8 @@ def create_app(path, port=PORT):
             return JSONResponse({"error": "归档暂不可用，请稍后重试"}, 503, headers=_HEADERS)
 
     return Starlette(
-        routes=[Route("/", endpoint), Route("/api/{name}", endpoint, methods=["GET", "POST"])]
+        routes=[
+            *(Route(route, endpoint) for route in pages),
+            Route("/api/{name}", endpoint, methods=["GET", "POST"]),
+        ]
     )

@@ -197,11 +197,13 @@ def test_binding_and_manual_dedupe(ctx):
         "exclude": ["plan_confirm"],
         "muted": True,
     }
+    req["rule_version"] = board.relationships(db)["people"][0]["rule_version"]
     board.change(db, req)
     assert (
         board.state(db)["people"][0]["muted"]
         and not db.execute("select * from effective_subscriptions").fetchall()
     )
+    req["rule_version"] = board.relationships(db)["people"][0]["rule_version"]
     board.change(db, {**req, "muted": False})
     assert db.execute("select count(*) from effective_subscriptions").fetchone()[0] == 4
     pk = board.recent(db, person, "资料")["messages"][0]["msg_pk"]
