@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
+from . import apple_actions
 from . import social_approval as approvals
 from . import social_grants as grants
 from .dashboard import query_board
@@ -86,6 +87,12 @@ def allowed(host, port, client):
         return False
 
 
+def _apple_binding(data):
+    """Only the paired Mac can identify its current Social list."""
+    status = apple_actions.apple_status(data)
+    return status.get("binding") if status.get("ready") is True else None
+
+
 def create_app(data, host, port=PORT):
     if ipaddress.ip_address(host) not in NET:
         raise ValueError("Tailscale IPv4 required")
@@ -150,20 +157,30 @@ def create_app(data, host, port=PORT):
                 return {
                     **social_lifecycle.overview(db),
                     **grants.overview(db, milliseconds()),
+                    "apple_ready": bool(_apple_binding(data)),
                     "csrf": csrf,
                 }
         if route in GRANT_POST and isinstance(payload, dict):
+            if params or "binding" in payload:
+                raise ValueError("清单绑定只能由配对的 Mac 提供")
+            # Read before opening the archive write transaction. Revoking an
+            # existing grant must work even when the bridge is offline.
+            binding = None
+            if route == "grant-approve" or (
+                route == "grant-preview" and payload.get("execution") == "apple"
+            ):
+                binding = _apple_binding(data)
             with connect(data / "archive.sqlite3", write=True) as db, transaction(db):
                 grants.ensure(db)
                 now = milliseconds()
                 if route == "grant-preview":
-                    return grants.preview(db, payload, now)
+                    return grants.preview(db, payload, now, binding=binding)
                 if (
                     route == "grant-approve"
                     and set(payload) == {"token", "approve"}
                     and payload["approve"] is True
                 ):
-                    return grants.approve(db, payload["token"], now)
+                    return grants.approve(db, payload["token"], now, binding=binding)
                 if (
                     route == "grant-revoke"
                     and set(payload) == {"id", "revoke"}

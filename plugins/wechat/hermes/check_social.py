@@ -54,15 +54,14 @@ async def check():
         }
         lifecycle = rules["lifecycle"]
         if (
-            lifecycle["automatic_writes"]
-            or not lifecycle.get("audit", {}).get("enabled")
+            not lifecycle.get("audit", {}).get("enabled")
             or lifecycle["audit"]["path"] != "/audit"
-            or lifecycle["audit"]["automatic_writes"]
-            or lifecycle["mode"] != "simulation"
+            or lifecycle["audit"]["automatic_writes"] != lifecycle["automatic_writes"]
+            or lifecycle["mode"] != ("apple" if lifecycle["automatic_writes"] else "simulation")
             or lifecycle["poll"]["interval_seconds"] != 30
         ):
             raise RuntimeError("Unexpected lifecycle policy")
-        print("Context worker alive:", lifecycle.get("worker_alive"), "simulation only")
+        print("Context worker alive:", lifecycle.get("worker_alive"), lifecycle["mode"])
         policy = rules["inbox_policy"]
         if (
             policy["relation_modes"] != modes

@@ -53,7 +53,7 @@ DEFINITIONS = [
         "reminder",
         "Apple 提醒",
         "由在线配对的 Mac 创建带闹钟的提醒，等待 EventKit 回执。",
-        "仅在「社交」清单创建一条，到期时响铃。自动写入关闭。",
+        "仅在「社交」清单创建一条，到期时响铃。个人持续规则独立授权。",
     ),
     (
         "complete_reminder",
@@ -74,9 +74,16 @@ def capabilities(data):
     apple = apple_status(data)
     apple.pop("binding", None)
     apple["target_list"] = "社交"
+    from .social_grants import automatic_writes
+
     apple["automatic_writes"] = False
+    archive = data / "archive.sqlite3"
+    if archive.is_file():
+        with closing(sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            db.row_factory = sqlite3.Row
+            apple["automatic_writes"] = automatic_writes(db, now_ms())
     apple["reason"] = (
-        "「社交」清单已连接，创建与勾选逐条核准"
+        "「社交」清单已连接，手动请求逐条核准，已授权的个人规则自动执行"
         if apple["ready"]
         else {
             "offline": "等待 Mac 上线",

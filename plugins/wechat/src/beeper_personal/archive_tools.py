@@ -71,7 +71,7 @@ def register(mcp: FastMCP, path: Path, allowed: set[str]):
 
     @mcp.tool(annotations=READ)
     def archive_status() -> dict[str, Any]:
-        """查询本地归档心跳、账号统计和微信跟进汇总。跟进仅供本机模拟。"""
+        """查询本地归档心跳、账号统计和微信跟进汇总。普通跟进仅本机模拟，另查指定私聊的 Apple 持续授权。"""
         accounts = []
         extra = {}
         with connect() as db:
@@ -92,7 +92,11 @@ def register(mcp: FastMCP, path: Path, allowed: set[str]):
                     FROM followups f LEFT JOIN reminder_links r USING(followup_id)
                     WHERE f.state='pending'
                 """).fetchone()
+                from .social_grants import automatic_writes
+
                 extra["wechat_followups"] = {"mode": "local_simulation", **dict(counts)}
+                if automatic_writes(db, time.time_ns() // 1000000):
+                    extra["wechat_followups"]["apple_automation"] = "scoped_social_list"
             for account in db.execute("SELECT * FROM accounts ORDER BY network, account_id"):
                 if account["network"] not in networks:
                     continue

@@ -86,7 +86,13 @@ def social_health() -> dict:
         with closing(
             sqlite3.connect((LOCAL / "archive.sqlite3").as_uri() + "?mode=ro", uri=True, timeout=2)
         ) as db:
+            from beeper_personal.social_grants import automatic_writes
+
+            db.row_factory = sqlite3.Row
             db.execute("BEGIN")
+            result["automatic_writes"] = automatic_writes(db, time.time_ns() // 1000000)
+            if result["automatic_writes"]:
+                result.update(mode="apple", external_actions="scoped_apple_rules_or_manual_approval")
             result["schema_version"] = db.execute("PRAGMA user_version").fetchone()[0]
             meta = dict(
                 db.execute("select key,value from meta where key in ('ws','heartbeat','last_error')")

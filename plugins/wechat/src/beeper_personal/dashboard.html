@@ -182,7 +182,7 @@ body:has(dialog[open]){overflow:hidden}
         <path d="m11 14 3.5 3.5L22 10"/>
       </svg>
     </div>
-    <div><h1>微信跟进台</h1><small>本机私聊 · 仅模拟提醒</small></div>
+    <div><h1>微信跟进台</h1><small>本机私聊 · 普通跟进提醒仅模拟</small></div>
   </div>
   <div class="row health"><div id="health" role="status">正在连接</div><div id="refresh"></div></div>
 </header>
@@ -202,7 +202,7 @@ body:has(dialog[open]){overflow:hidden}
   </section>
 </main>
 <footer class="row spread small">
-  <span>仅模拟提醒，不发送微信消息或手机通知。</span>
+  <span>本页只管理本地跟进。Apple 自动提醒由私网「事件与授权」单独管理。</span>
   <span id="updated">上海时间</span>
 </footer>
 </div>
@@ -322,7 +322,7 @@ function intakeNote(mode,silent) {
   if(mode==='excluded') return '含商家或陌生人标签时，所有来信均不分析、不上报，仍可手动补记。';
   const local=mode==='planning'?'含家人或伴侣标签，可按合并后的订阅自动建立待回复、待办和本地计划。':
     '仅选同学时不自动跟进。个人订阅不会扩大自动跟进范围。';
-  return local+(silent?'静默时保留本地分析，暂停上报与模拟提醒。':'重要来信可按需通知本人。');
+  return local+(silent?'静默时保留本地分析，暂停上报、模拟提醒和自动 Apple 操作。':'重要来信可按需通知本人。');
 }
 function subscriptionInfo(event,tags,choice,wait,custom) {
   const sources=event.tag_ids.filter(id=>tags.includes(id));
@@ -427,7 +427,7 @@ function renderHealth() {
     const detail=ek.authorized?(ek.social_writable?'「社交」清单可写':'等待「社交」清单绑定'):'请在 Mac 上核对提醒事项权限';
     bridge.replaceChildren(box('head row spread',el('h3','','Apple 提醒事项'),pill(state,label)),
       box('pad',el('div','',detail),small('上次连接 '+date(ek.checked_ms,true)),
-        el('p','small',ek.ready?'仅通过私网控制页逐条批准创建或勾选':'本地模拟继续运行 · 等待桥接就绪')));
+        el('p','small',ek.ready?'手动请求逐条批准，已授权的私聊按规则自动执行':'本地模拟继续运行 · 等待桥接就绪')));
   }
   const msgs=[];
   if (!h.online) msgs.push('同步尚未就绪，请核对最新聊天后再处理事项。');
@@ -783,7 +783,7 @@ function personForm(p) {
     el('fieldset','',el('legend','','功能标签 · 可选'),features),
     small('陌生人只能与静默标签同选。商家可以与其他熟人关系同选，所有来信均不分析、不上报。'),
     conflict,
-    el('label','choice',mute,'个人静默，暂停上报与模拟提醒'));
+    el('label','choice',mute,'个人静默，暂停上报、模拟提醒和自动 Apple 操作'));
   const exceptions=el('details','',el('summary','','个人订阅例外'));
   exceptions.open=Boolean(p?.include.length || p?.exclude.length);
   const fields=box('stack',small('同一事件合并一次，宽限取命中标签中已设置的最短时间。个人事件设置和个人宽限优先。'));

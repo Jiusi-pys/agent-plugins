@@ -9,6 +9,7 @@ import json
 
 from . import social_context, social_grants, social_triage
 from .followup_rules import intake_mode, triage_excluded
+from .followup_store import milliseconds
 
 POLICY = "social-audit-v1"
 FIELDS = ("event", "action", "hook")
@@ -38,7 +39,7 @@ def _action(action, hook, status, reason, capability=None):
     return {"action": action, "hook": hook, "status": status, "reason": reason, "capability": capability}
 
 
-def _policy(db, r, now):
+def _policy(db, r, now, *, replay=False):
     person = r["person_id"]
     muted = bool(
         db.execute(
@@ -54,21 +55,25 @@ def _policy(db, r, now):
     ).fetchone()
     mode = current if not old or old[0] == "planning" else old[0] if current != "excluded" else current
     grants = []
+    apple = []
     minutes = None
-    for cap in social_grants.CAPABILITIES:
+    for cap in () if replay else social_grants.CAPABILITIES:
         gid = r["game_id"] if cap == "game.create" else r["watch_id"]
         if not gid:
             continue
         rule = social_grants.resolve(db, person, r["account_id"], r["chat_id"], r["ts"], now, cap)
         if rule and rule["id"] == gid and rule["bound_ms"] == r["bound_ms"]:
             grants.append(cap)
+            if rule["execution"] == "apple":
+                apple.append(cap)
             minutes = rule["wait_minutes"]
     return {
         "mode": mode,
         "grants": grants,
         "muted": muted,
         "wait_minutes": minutes,
-        "automatic_writes": False,
+        "apple_capabilities": apple,
+        "automatic_writes": bool(apple),
     }
 
 
@@ -96,6 +101,26 @@ def _events(db, r, ids):
 
 def _associated(db, pk):
     return {a[0] for a in db.execute("SELECT event_id FROM social_event_sources WHERE msg_pk=?", (pk,))}
+
+
+def _device_actions(actions, policy, owner, *, replay=False):
+    """Project only the Apple leg of each possible operation. No dispatch authority."""
+    operations = (
+        {"reply.complete": "complete", "game.create": "create"} if owner else {"reply.create": "create"}
+    )
+    for candidate in actions:
+        cap = candidate["hook"]
+        if cap not in operations:
+            continue
+        op = operations[cap]
+        status, reason = "blocked", "本次没有适用的 Apple 持续授权。"
+        if replay:
+            reason = "隔离回放不载入授权，不创建或勾选真实提醒。"
+        elif candidate.get("execution") == "apple" or cap in policy.get("apple_capabilities", ()):
+            status, reason = candidate["status"], candidate["reason"]
+        elif cap in policy["grants"]:
+            reason = "本次授权仅供本机模拟，不能写入 Apple 提醒。"
+        yield _action("reminder." + op, "eventkit." + op, status, reason, cap)
 
 
 def _decisions(db, r, policy, plan, facts, events, mode, engine):
@@ -130,6 +155,16 @@ def _decisions(db, r, policy, plan, facts, events, mode, engine):
             )
         elif cap not in policy["grants"]:
             state, reason = "blocked", "消息到达和复核时没有同一份有效的个人授权，未启动或执行。"
+        elif (
+            cap == "game.create"
+            and not db.execute(
+                "SELECT 1 FROM social_effects WHERE source_pk=? AND capability='game.create'",
+                (r["msg_pk"],),
+            ).fetchone()
+        ):
+            state, reason = "skipped", "邀约与确认未匹配同一授权，或约定时间不符合执行条件。"
+        elif cap in policy["apple_capabilities"]:
+            state, reason = "pending", "有「社交」清单持续授权，等待同步及执行条件复核。"
         else:
             state, reason = "pending", "有个人模拟授权，等待同步或执行条件复核。"
         results.append(_action(action, cap, state, reason, cap))
@@ -139,7 +174,8 @@ def _decisions(db, r, policy, plan, facts, events, mode, engine):
     else:
         linked = db.execute(
             """SELECT 1 FROM social_windows w JOIN social_effects e ON e.window_id=w.id
-            WHERE w.reply_pk=? AND e.capability='reply.create' AND e.state='simulated'""",
+            WHERE w.reply_pk=? AND e.capability='reply.create'
+            AND e.state IN ('simulated','apple_pending','apple_sent','created')""",
             (r["msg_pk"],),
         ).fetchone()
         candidate("reminder.complete", "reply.complete", linked, "本次回复没有可勾选的原待回复项。")
@@ -186,15 +222,7 @@ def _decisions(db, r, policy, plan, facts, events, mode, engine):
     else:
         status, reason = "proposed", "等待上报去重与最新回复核对。"
     results.append(_action("telegram.report", "social_report", status, reason))
-    results.append(
-        _action(
-            "reminder.create",
-            "eventkit.create",
-            "blocked",
-            "持续自动写入已关闭。真实 Apple 操作必须单独预览并由本人批准。",
-        )
-    )
-    return results
+    return [*results, *_device_actions(results, policy, owner, replay=mode == "replay")]
 
 
 def record(db, r, payload, facts, plan, engine, now, *, mode="live", history=None, fact_engine=None):
@@ -214,7 +242,7 @@ def record(db, r, payload, facts, plan, engine, now, *, mode="live", history=Non
     ]
     ids = _associated(db, pk) | {e["id"] for e in payload["open_events"]}
     events = _events(db, r, ids)
-    policy = _policy(db, r, now)
+    policy = _policy(db, r, now, replay=mode == "replay")
     data = {
         "version": POLICY,
         "engine": engine,
@@ -428,36 +456,95 @@ def _legacy(db, r, original):
     }
 
 
+_EFFECT_STATES = {
+    "simulated": ("simulated", "本机模拟完成，没有外部写入。"),
+    "waiting": ("pending", "等待同步复核。"),
+    "apple_pending": ("pending", "等待配对 Mac 领取，尚未确认写入。"),
+    "apple_sent": ("pending", "等待配对 Mac 回执，尚未确认写入。"),
+    "failed": ("blocked", "Apple 提醒操作失败，未核验成功。"),
+    "unknown": ("review", "Mac 回执不明确，需核对原项，不自动重复写入。"),
+    "review": ("review", "原项或证据发生变化，等待核对。"),
+    "quota": ("blocked", "已达当日授权配额。"),
+    "blocked": ("blocked", "授权、绑定或执行条件复核未通过。"),
+    "expired": ("blocked", "已过最晚执行时间。"),
+}
+
+
+def _effect_result(db, action, effect):
+    """Only the matched Mac acknowledgement can prove a successful write."""
+    state = effect["state"]
+    apple = bool(social_grants.apple_binding(db, effect["grant_id"]))
+    expected = "completed" if action["capability"] == "reply.complete" else "created"
+    verb = "勾选原提醒" if expected == "completed" else "创建提醒"
+    status, reason = _EFFECT_STATES.get(state, ("review", "执行状态不明确，等待核对。"))
+    if (
+        apple
+        and state in (expected, "review")
+        and db.execute("SELECT 1 FROM sqlite_schema WHERE name='social_apple_jobs'").fetchone()
+    ):
+        receipt = db.execute(
+            "SELECT receipt FROM social_apple_jobs WHERE effect_id=?", (effect["id"],)
+        ).fetchone()
+        if receipt and receipt[0] == expected:
+            if state == expected:
+                status, reason = "executed", f"配对 Mac 已核验在「社交」清单中{verb}。"
+            else:
+                reason = f"Mac 曾确认在「社交」清单中{verb}，原项或证据已变化，需核对。"
+    action.update(status=status, reason=reason, execution="apple" if apple else "simulation")
+
+
+def _awaiting_original(db, r, action):
+    """An owner reply can precede the creation receipt or cancel an unclaimed request."""
+    original = db.execute(
+        """SELECT e.state FROM social_windows w JOIN social_effects e ON e.window_id=w.id
+        WHERE w.reply_pk=? AND w.grant_id=? AND e.grant_id=w.grant_id
+        AND e.capability='reply.create'""",
+        (r["msg_pk"], r["watch_id"]),
+    ).fetchone()
+    state = original[0] if original else None
+    if state in ("unknown", "review"):
+        action.update(status="review", reason="原提醒的创建结果需核对，未自动勾选。")
+    elif state not in ("apple_pending", "apple_sent", "created", "simulated"):
+        action.update(status="skipped", reason="原待回复提醒没有成功创建，无需勾选。")
+    elif state in ("apple_pending", "apple_sent"):
+        action.update(status="pending", reason="等待原提醒的创建回执，尚未提交勾选。")
+    elif state == "created":
+        now = milliseconds()
+        rule = social_grants.resolve(
+            db, r["person_id"], r["account_id"], r["chat_id"], r["ts"], now, "reply.complete"
+        )
+        if not rule or rule["id"] != r["watch_id"] or now - r["ts"] > 900_000:
+            action.update(status="blocked", reason="原提醒回执到达时，勾选授权或执行时限已失效。")
+
+
 def _outcomes(db, r, detail):
     pk = r["msg_pk"]
+    # Device lines mirror the matching capability's current receipt, including
+    # a receipt arriving after the original audit snapshot or a later revoke.
+    actions = [a for a in detail["actions"] if not a["hook"].startswith("eventkit.")]
     job = db.execute("SELECT state,notice FROM social_triage WHERE msg_pk=?", (pk,)).fetchone()
     actual = social_triage._actual(db, pk)
     for _, action, hook in actual:
-        if not any(a["action"] == action and a["hook"] == hook for a in detail["actions"]):
-            detail["actions"].append(_action(action, hook, "executed", "本地执行记录已核验。"))
-    for a in detail["actions"]:
+        if not any(a["action"] == action and a["hook"] == hook for a in actions):
+            actions.append(_action(action, hook, "executed", "本地执行记录已核验。"))
+    for a in actions:
         if (a["action"], a["hook"]) in {(v[1], v[2]) for v in actual}:
             a.update(status="executed", reason="已核对本地动作记录。")
         elif a["capability"]:
             effect = db.execute(
-                """SELECT state FROM social_effects WHERE source_pk=? AND capability=?""",
-                (pk, a["capability"]),
+                """SELECT id,state,grant_id FROM social_effects WHERE source_pk=? AND capability=?
+                AND person_id=? AND grant_id=?""",
+                (
+                    pk,
+                    a["capability"],
+                    r["person_id"],
+                    r["game_id"] if a["capability"] == "game.create" else r["watch_id"],
+                ),
             ).fetchone()
             if effect:
-                state = effect[0]
-                a.update(
-                    status={"simulated": "simulated", "waiting": "pending", "review": "review"}.get(
-                        state, "blocked"
-                    ),
-                    reason={
-                        "simulated": "本机模拟完成，没有外部写入。",
-                        "waiting": "等待同步复核。",
-                        "review": "原项发生变化，等待核对。",
-                        "quota": "已达当日授权配额。",
-                        "blocked": "执行时授权或身份核验未通过。",
-                        "expired": "已过最晚执行时间。",
-                    }.get(state, "未执行。"),
-                )
+                _effect_result(db, a, effect)
+            elif a["status"] == "pending" and a["capability"] == "reply.complete":
+                _awaiting_original(db, r, a)
             elif a["status"] == "pending" and a["capability"] == "reply.create":
                 win = db.execute(
                     """SELECT id,state FROM social_windows WHERE person_id=? AND account_id=?
@@ -474,6 +561,8 @@ def _outcomes(db, r, detail):
                             "blocked": "授权复核未通过。",
                             "withdrawn": "来信已撤回。",
                             "notified": "已按首条处理，不重复建项。",
+                            "failed": "首条提醒创建失败。",
+                            "quota": "已达当日授权配额。",
                         }.get(win["state"], "等待到点复查。"),
                     )
         elif a["status"] == "proposed" and job and job["state"] not in ("queued", "running"):
@@ -493,6 +582,22 @@ def _outcomes(db, r, detail):
                 )
             else:
                 a.update(status="skipped", reason="复核后未执行，可能已处理、权限变化或证据失效。")
+    detail["actions"] = [
+        *actions,
+        *_device_actions(actions, detail["policy"], r["direction"] == "owner"),
+    ]
+
+
+def _isolated(data, owner):
+    """Project older replay records without suggesting the live service is still disabled."""
+    policy = data["policy"]
+    policy.update(automatic_writes=False, grants=[], apple_capabilities=[], wait_minutes=None)
+    actions = [a for a in data["actions"] if not a["hook"].startswith("eventkit.")]
+    for action in actions:
+        if action["status"] not in ("blocked", "skipped", "observed"):
+            action.update(status="blocked", reason="隔离回放仅保留分析，不执行动作。")
+        action.pop("execution", None)
+    data["actions"] = [*actions, *_device_actions(actions, policy, owner, replay=True)]
 
 
 def inspect(db, mode=None, msg_pk=None):
@@ -577,7 +682,10 @@ def inspect(db, mode=None, msg_pk=None):
             topic="部分证据不可用", summary="原消息已变更、撤回或被过滤，已隐藏当时的摘要。"
         )
     if mode == "live":
+        result["automatic_writes"] = social_grants.automatic_writes(db, milliseconds(), r["person_id"])
         _outcomes(db, r, detail)
+    else:
+        _isolated(detail, r["direction"] == "owner")
     result["detail"] = detail
     return result
 
@@ -603,6 +711,8 @@ def summaries(db, person_id, *, pk=None, limit=10):
             continue
         if row["mode"] == "live":
             _outcomes(db, r, data)
+        else:
+            _isolated(data, r["direction"] == "owner")
         result.append(
             {
                 "msg_pk": r["msg_pk"],

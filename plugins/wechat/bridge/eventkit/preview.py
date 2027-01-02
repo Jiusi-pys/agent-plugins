@@ -17,6 +17,7 @@ from pathlib import Path
 # The systemd unit runs Python with -I. Load only this checkout's stdlib-only helper.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from beeper_personal import apple_actions as actions
+from beeper_personal import social_apple
 
 HOME = Path.home()
 DATA = HOME / ".local/state/beeper-personal"
@@ -169,11 +170,15 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"mode": "local_simulation", "ready": False, "reply": 0, "task": 0}
                 if poll:
                     end = time.monotonic() + actions.POLL_MS / 1000
+                    next_check = 0
                     while time.monotonic() < end:
                         # The client never pipelines. EOF or more input invalidates this poll.
                         if select.select([self.connection], [], [], 0.2)[0]:
                             return
                         item = actions.claim(data, poll)
+                        if not item and time.monotonic() >= next_check:
+                            next_check = time.monotonic() + 1
+                            item = social_apple.claim(data, poll)
                         if item:
                             result["action"] = item
                             break

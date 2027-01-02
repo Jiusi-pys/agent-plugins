@@ -10,7 +10,7 @@
 | 私人插件读写隧道或 stdio-write | 18 个查询和 7 个写入，包括原有 5 个消息工具和两个本地管理工具 |
 | Hermes social 的 stdio-social | 4 个微信归档、6 个关系与跟进查询、2 个管理工具。另有 socialops 的健康、手册、能力、共治记录、审批预览与回执共 6 个工具 |
 
-stdio-social 从微信归档读取。通过 `list_wechat_rules(person_id)` 查询 `lifecycle.audit.recent`，区分实机处理与回放建议。完整语境只在本人私网[决策审计](social-control.md#决策审计)中按需查看。原有跟进计时器只在本机模拟。外部操作由独立的 socialops 提交预览，由本人在[私网控制中心](social-control.md)逐条核准后执行。查询和修改会进入所用客户端的上下文，指定联系人和时间范围可减少涉及的私人数据。Telegram 的对话经过 Telegram 及配置的模型服务。
+stdio-social 从微信归档读取。通过 `list_wechat_rules(person_id)` 查询 `lifecycle.audit.recent`，区分实机处理与回放建议。完整语境只在本人私网[决策审计](social-control.md#决策审计)中按需查看。原有跟进计时器只在本机模拟。微信外发和手动单次 Apple 请求由独立的 socialops 提交预览，由本人在[私网控制中心](social-control.md)逐条核准。指定私聊的 Apple 持续规则经一次授权后按范围自动执行。查询和修改会进入所用客户端的上下文，指定联系人和时间范围可减少涉及的私人数据。Telegram 的对话经过 Telegram 及配置的模型服务。
 
 ## 查询
 
@@ -27,7 +27,7 @@ stdio-social 从微信归档读取。通过 `list_wechat_rules(person_id)` 查�
 
 默认每页 20 条，最多 50 条，next_offset 为空表示结束。绑定以微信账号和发送人 ID 为准。昵称和消息内容不具备操作授权。同名时先核对私聊、时间和身份。
 
-指定 person_id 查询 list_wechat_rules 时，lifecycle 提供个人模拟授权、回复计时、事件版本及模拟结果。省略 person_id 只返回组件状态和轮询统计。工具不能批准持续授权。本人通过 Tailscale 的 /lifecycle 查看、预览、批准或撤销。
+指定 `person_id` 查询 `list_wechat_rules` 时，`lifecycle` 提供个人规则、回复计时、事件版本、动作与回执。核对 `rules` 中的 `execution`、`state`、`capabilities` 和 `requires_close_relation`。仅当真实动作和 Mac 回执均匹配 `created` 或 `completed` 时才报告创建或勾选成功。省略联系人时，`automatic_writes` 只表示是否存在有效的真实授权。工具不能批准持续授权。本人通过 Tailscale 的 /lifecycle 查看、预览、批准或撤销。
 
 ## 保存
 

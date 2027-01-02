@@ -1,7 +1,7 @@
 """Durable conversation evidence, independent of the authority to act.
 
-This worker can only insert simulations in the archive. It has no bridge client,
-message sender or Telegram tool. Network inference runs outside the write lock.
+This worker creates simulations or reserves explicitly authorized Apple work.
+Only a pinned, authenticated Mac poll can claim a real reminder. Network inference runs outside the write lock.
 """
 
 import logging
@@ -13,7 +13,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import social_audit, social_context, social_grants, social_plan, social_poll
+from . import social_apple, social_audit, social_context, social_grants, social_plan, social_poll
 from .followup_rules import MINUTE, ZONE, compact, triage_excluded
 from .followup_store import connect, milliseconds
 from .wechat_listener import transaction
@@ -70,6 +70,7 @@ def enable(db, now):
     for sql in DDL.split(";"):
         db.execute(sql)
     social_audit.ensure(db, now)
+    social_apple.ensure(db)
     # Replace the pre-upgrade trigger in the enable transaction. A type-only
     # repair (for example TEXT -> NOTICE) also withdraws the original evidence.
     db.execute("DROP TRIGGER IF EXISTS social_remove_evidence")
@@ -242,7 +243,7 @@ def _windows(db, scope, now):
             )
             item = db.execute(
                 """SELECT * FROM social_effects WHERE window_id=? AND capability='reply.create'
-                AND state='simulated'""",
+                AND state IN ('simulated','created')""",
                 (w["id"],),
             ).fetchone()
             if item and reply["watch_id"] == w["grant_id"] and _grant(db, reply, now, "reply.complete"):
@@ -254,6 +255,9 @@ def _windows(db, scope, now):
     # the reply must not resurrect it. Do not mask a new grant's first inbound.
     fence = db.execute(
         """SELECT max(CASE WHEN w.reply_pk IS NOT NULL THEN reply.ts
+        WHEN w.state='withdrawn' AND EXISTS(SELECT 1 FROM social_effects e
+            JOIN social_apple_jobs j ON j.effect_id=e.id WHERE e.window_id=w.id
+            AND j.receipt IS NULL AND e.capability='reply.create') THEN w.start_ms-1
         ELSE w.updated_ms END) FROM social_windows w
         LEFT JOIN social_inputs reply ON reply.msg_pk=w.reply_pk
         WHERE w.person_id=? AND w.account_id=? AND w.chat_id=? AND w.bound_ms=?
@@ -317,7 +321,7 @@ def _revise(db, eid, pk, phase, due, proposed, proposer, ts, now):
     if phase != "accepted":
         db.execute(
             """UPDATE social_effects SET state='review',updated_ms=? WHERE event_id=?
-            AND state IN ('waiting','simulated')""",
+            AND state IN ('waiting','simulated','created','apple_pending','apple_sent')""",
             (now, eid),
         )
 
@@ -550,7 +554,7 @@ def _dispatch(db, item, now):
         cap == "reply.complete"
         and not db.execute(
             """SELECT 1 FROM social_effects WHERE id=? AND window_id=?
-                  AND capability='reply.create' AND state='simulated'""",
+                  AND capability='reply.create' AND state IN ('simulated','created')""",
             (item["original_id"], item["window_id"]),
         ).fetchone()
     ):
@@ -559,6 +563,9 @@ def _dispatch(db, item, now):
         return "expired"
     if not social_poll.fresh(db, r["account_id"], r["chat_id"], r["ts"], now):
         return "waiting"
+    if g["execution"] == "apple":
+        binding = social_grants.apple_binding(db, g["id"])
+        return social_apple.reserve(db, item, binding) if binding else "blocked"
     day = datetime.fromtimestamp(now / 1000, ZONE).date().isoformat()
     used = db.execute(
         "SELECT count(*) FROM social_effects WHERE grant_id=? AND charged_day=?", (g["id"], day)
@@ -569,9 +576,37 @@ def _dispatch(db, item, now):
     return "simulated"
 
 
+def _late_replies(db, now):
+    # An owner reply can race the Mac receipt. Preserve it until we know
+    # that the exact reminder was created and is eligible for completion.
+    for item in db.execute("""SELECT e.id,e.grant_id,e.window_id,w.reply_pk FROM social_effects e
+        JOIN social_windows w ON w.id=e.window_id
+        JOIN social_apple_jobs j ON j.effect_id=e.id AND j.receipt='created'
+        WHERE e.state='created' AND e.capability='reply.create' AND w.state='answered'
+        AND NOT EXISTS(SELECT 1 FROM social_effects c WHERE c.original_id=e.id
+                       AND c.capability='reply.complete')""").fetchall():
+        reply = _input(db, item["reply_pk"])
+        if (
+            reply
+            and reply["watch_id"] == item["grant_id"]
+            and reply["ts"] <= now <= reply["ts"] + 15 * MINUTE
+            and _grant(db, reply, now, "reply.complete")
+        ):
+            _effect(
+                db,
+                reply,
+                "reply.complete",
+                item["grant_id"],
+                now,
+                window=item["window_id"],
+                original=item["id"],
+            )
+
+
 def reconcile(db, now):
     """One serializable pass. Owner replies and withdrawals always win over timers."""
     with transaction(db):
+        social_apple.sync(db, now)
         stale = db.execute(
             f"""SELECT * FROM social_events WHERE {ACTIVE}
             AND coalesce(proposed_ms,due_ms,last_ts)+?<?""",
@@ -607,9 +642,13 @@ def reconcile(db, now):
                 db.execute(
                     "UPDATE social_windows SET state=?,updated_ms=? WHERE id=?", (status, now, w["id"])
                 )
+        _late_replies(db, now)
         for item in db.execute("SELECT * FROM social_effects WHERE state='waiting'").fetchall():
             status = _dispatch(db, item, now)
-            if status not in ("waiting", "simulated") and item["capability"] == "reply.create":
+            if (
+                status not in ("waiting", "simulated", "apple_pending")
+                and item["capability"] == "reply.create"
+            ):
                 db.execute("UPDATE social_windows SET state=? WHERE id=?", (status, item["window_id"]))
             if status != "waiting":
                 db.execute(
@@ -634,6 +673,8 @@ def overview(db, person_id=None, limit=30):
     if not since:
         return result
     result["since_ms"] = int(since[0])
+    automatic = social_grants.automatic_writes(db, milliseconds(), person_id)
+    result.update(automatic_writes=automatic, mode="apple" if automatic else "simulation")
     if social_audit.enabled(db):
         result["audit"] = {
             "enabled": True,
@@ -641,7 +682,7 @@ def overview(db, person_id=None, limit=30):
             "history_minutes": 45,
             "max_messages": 20,
             "mode": "observe_before_authorization",
-            "automatic_writes": False,
+            "automatic_writes": automatic,
         }
         if person_id:
             result["audit"]["recent"] = social_audit.summaries(db, person_id, limit=min(10, limit))
@@ -675,19 +716,26 @@ def overview(db, person_id=None, limit=30):
                 (e["id"],),
             )
         ]
+    has_jobs = db.execute("SELECT 1 FROM sqlite_schema WHERE name='social_apple_jobs'").fetchone()
     for effect in result["effects"]:
+        receipt = (
+            has_jobs
+            and db.execute(
+                "SELECT receipt FROM social_apple_jobs WHERE effect_id=?", (effect["id"],)
+            ).fetchone()
+        )
+        effect["receipt"] = receipt[0] if receipt else None
+        effect["execution"] = (
+            "apple" if receipt or social_grants.apple_binding(db, effect["grant_id"]) else "simulation"
+        )
         if effect["capability"] == "reply.create":
             effect["completed_ms"] = db.execute(
                 """SELECT updated_ms FROM social_effects
-                 WHERE window_id=? AND original_id=? AND capability='reply.complete' AND state='simulated'""",
+                 WHERE window_id=? AND original_id=? AND capability='reply.complete' AND state IN ('simulated','completed')""",
                 (effect["window_id"], effect["id"]),
             ).fetchone()
             effect["completed_ms"] = effect["completed_ms"][0] if effect["completed_ms"] else None
-        effect["title"] = (
-            "和" + effect["alias"] + "玩游戏"
-            if effect["capability"] == "game.create"
-            else "回复" + effect["alias"]
-        )
+        effect["title"] = social_apple.title(effect["alias"], effect["capability"])
     if person_id:
         result["rules"] = [
             {
@@ -701,6 +749,9 @@ def overview(db, person_id=None, limit=30):
                     "expires_ms",
                     "daily_cap",
                     "allow_night",
+                    "execution",
+                    "automatic_writes",
+                    "requires_close_relation",
                 )
             }
             for r in social_grants.overview(db, milliseconds())["grants"]

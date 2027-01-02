@@ -542,8 +542,8 @@ function preview(){
     '仅选同学时不自动跟进。个人订阅不会扩大自动跟进范围。'
   ));
   const muteTag=isMuted(form.tags);
-  $('muteNote').textContent=!intake?'静默时暂停上报与模拟提醒。':excluded?'静默不会改变排除范围。':muteTag?'静默标签生效，保留本地分析，不上报。':
-    silent?'继续本地分析，暂停上报与模拟提醒。':'重要来信可按需上报给本人。';
+  $('muteNote').textContent=!intake?'静默时暂停上报、模拟提醒和自动 Apple 操作。':excluded?'静默不会改变排除范围。':muteTag?'静默标签生效，保留本地分析，暂停上报与提醒。':
+    silent?'继续本地分析，暂停上报、模拟提醒和自动 Apple 操作。':'重要来信可按需上报给本人。';
   const rows=$('rules').children;
   let count=0;
   catalogue.events.forEach((event,n)=>{

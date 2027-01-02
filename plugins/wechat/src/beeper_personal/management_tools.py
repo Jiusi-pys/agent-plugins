@@ -455,7 +455,7 @@ def register_management(mcp, path, *, writable):
 
     @mcp.tool(annotations=READ)
     def list_wechat_rules(person_id: Person | None = None) -> dict[str, Any]:
-        """查询 inbox_policy、平级关系、事件模板和 lifecycle 轮询状态。可指定 person_id 核对事件、计时与个人模拟授权。"""
+        """查询 inbox_policy、平级关系、事件模板和 lifecycle 轮询状态。可指定 person_id 核对事件、计时与个人模拟或 Apple 持续授权。"""
         with _connection(path) as db:
             from .social_lifecycle import overview
 
