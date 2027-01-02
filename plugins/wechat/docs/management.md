@@ -37,17 +37,17 @@ social 从微信归档读取，无法通过这些工具调用 Beeper 实时 API 
 
 ## Hermes 更新
 
-在已部署服务、已创建 social 身份且模型已登录的 Ubuntu 主机上，从 openai 分支的 plugins/wechat 执行。先审阅安装来源，固定到已验证的提交。独立子包和私人插件共用技能，Hermes 入口强制 stdio-social。显式配置限制可用工具，插件清单提供相同的后备入口。
+在已部署服务、已创建 social 身份且模型已登录的 Ubuntu 主机上，从 openai 分支的 plugins/wechat 执行。先审阅安装来源，固定到已验证的提交。独立子包和私人插件共用技能，Hermes 入口强制 stdio-social。工具白名单限于这 12 个业务接口。Hermes 可能另列 4 个标准资源和提示词查询，服务未发布资源或提示词。
 
 ```bash
-/usr/bin/python3 -IB hermes/configure_social.py
 revision=$(git rev-parse HEAD)
 hermes -p social plugins install 'git@github.com:Jiusi-pys/agent-plugins.git#plugins/wechat/hermes/wechat' --ref "$revision" --force --enable
-social mcp get wechat --probe --json
+/usr/bin/python3 -IB hermes/configure_social.py
+~/projects/beeper-personal/.venv/bin/python -B hermes/check_social.py
 social plugins show wechat
 ```
 
-配置器先在 social/backups 内保留配置和原插件，更新本机工具、角色与工作手册，保留现有历史、凭据和模型。热更新后在新一轮对话核对工具。恢复时先停用该身份的接入，核对快照内配置和插件版本，不要回退其他身份。更新技能后执行 `python3 hermes/export.py` 同步子包。
+安装前备份当前版本。配置器在 social/backups 内保留切换前的配置和切换时已安装的插件，校验插件清单并删除会覆盖该插件的旧同名 MCP 配置，更新工具白名单、角色与工作手册。现有历史、凭据和模型继续沿用。Hermes 1.1.2 的 mcp get 只查原生配置，插件入口用上面的脚本实测。热更新后在新一轮对话核对工具。恢复时先停用该身份的接入，核对快照内配置和插件版本，不要回退其他身份。更新技能后执行 `python3 hermes/export.py` 同步子包。
 
 ## Telegram 接入
 

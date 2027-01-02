@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -111,6 +112,31 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(config["telegram"]["unauthorized_dm_behavior"], "ignore")
         self.assertFalse(config["telegram"]["guest_mode"])
         self.assertEqual(config["mcp_servers"]["wechat"]["args"], ["stdio"])
+
+    def test_upgrade_replaces_old_server_only_after_package_check(self):
+        spec = importlib.util.spec_from_file_location("configure_social", HERE / "configure_social.py")
+        config = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(config)
+        run = self.home / "projects/beeper-personal/scripts/run.sh"
+        run.parent.mkdir(parents=True)
+        run.touch()
+        package = self.social / "plugins/wechat"
+        shutil.copytree(HERE / "wechat", package)
+        self.config.write_text(self.config.read_text() + "plugins: {enabled: [wechat]}\n")
+        old = self.config.read_bytes()
+        env = self.env.read_bytes()
+        (package / "mcp.json").write_text("{}")
+        with self.assertRaises(SystemExit):
+            config.main()
+        self.assertEqual(self.config.read_bytes(), old)
+        shutil.copyfile(HERE / "wechat/mcp.json", package / "mcp.json")
+        config.main()
+        result = self.setup.yaml.safe_load(self.config.read_text())
+        self.assertNotIn("wechat", result["mcp_servers"])
+        self.assertEqual(result["plugins"]["mcp_tools"]["wechat"]["include"], config.TOOLS)
+        self.assertEqual(result["platform_toolsets"]["cli"], result["platform_toolsets"]["telegram"])
+        self.assertEqual(self.env.read_bytes(), env)
+        self.assertEqual(next((self.social / "backups").glob("wechat-*/config.yaml")).read_bytes(), old)
 
     def test_cancel_does_not_write(self):
         before = self.snapshot()

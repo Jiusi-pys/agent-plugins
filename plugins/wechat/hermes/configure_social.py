@@ -54,7 +54,16 @@ def main():
             "elicitation": {"enabled": False},
         }
 
-    servers["wechat"] = local(live / "scripts/run.sh", ["stdio-social"], TOOLS)
+    # Native entries shadow a same-name portable server, even across package upgrades.
+    installed = p / "plugins/wechat"
+    plugins = settings.setdefault("plugins", {})
+    if "wechat" not in plugins.get("enabled", []) or "wechat" in plugins.get("disabled", []):
+        raise SystemExit("请先安装并启用 social 专用 wechat 插件。")
+    for filename in ("plugin.json", "mcp.json"):
+        if (installed / filename).read_bytes() != (here / "wechat" / filename).read_bytes():
+            raise SystemExit("已安装的清单与社交管家专用包不匹配。")
+    servers.pop("wechat", None)
+    plugins.setdefault("mcp_tools", {})["wechat"] = {"include": TOOLS, "enabled": True}
     servers["socialops"] = local(
         live / ".venv/bin/python",
         ["-I", "-B", p / "scripts/social_ops.py"],

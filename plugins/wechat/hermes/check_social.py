@@ -1,0 +1,52 @@
+"""Check the installed portable package and probe its local tools without reading messages."""
+
+import asyncio
+import json
+from pathlib import Path
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def check():
+    profile = Path.home() / ".hermes/profiles/social"
+    package = profile / "plugins/wechat"
+    expected = Path(__file__).resolve().parent / "wechat"
+    for path in expected.rglob("*"):
+        if path.is_file() and (package / path.relative_to(expected)).read_bytes() != path.read_bytes():
+            raise RuntimeError(f"Different installed file: {path.relative_to(expected)}")
+    server = json.loads((package / "mcp.json").read_text())["mcpServers"]["wechat"]
+    if server["command"] != "sh" or server["args"] != [
+        "-c",
+        'exec "$HOME/projects/beeper-personal/scripts/run.sh" stdio-social',
+    ]:
+        raise RuntimeError("Unexpected transport")
+    params = StdioServerParameters(command=server["command"], args=server["args"], cwd=package)
+    async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as session:
+        await session.initialize()
+        found = {t.name for t in (await session.list_tools()).tools}
+        expected_tools = {
+            "archive_status",
+            "list_archived_chats",
+            "get_archived_messages",
+            "search_archived_messages",
+            "list_wechat_followups",
+            "get_wechat_followup",
+            "list_wechat_contacts",
+            "get_wechat_contact",
+            "list_wechat_rules",
+            "list_wechat_sources",
+            "manage_wechat_contact",
+            "manage_wechat_followup",
+        }
+        if found != expected_tools:
+            raise RuntimeError("Unexpected management tools")
+        result = await session.call_tool("list_wechat_rules", {})
+        if result.isError:
+            raise RuntimeError("Cannot query local templates")
+        rules = result.structuredContent
+        print(len(found), "tools,", len(rules["tags"]), "tags,", len(rules["events"]), "event types")
+
+
+if __name__ == "__main__":
+    asyncio.run(check())
