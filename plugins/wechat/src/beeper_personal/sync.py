@@ -15,30 +15,36 @@ from .beeper import BeeperError
 
 CATALOG_INTERVAL = 60
 HEAD_INTERVAL = 300
+WS_URL = "ws://127.0.0.1:23373/v1/ws"
+
+
+def websocket_events(token, url=WS_URL):
+    with connect(
+        url,
+        additional_headers={"Authorization": "Bearer " + token},
+        proxy=None,
+        open_timeout=8,
+        close_timeout=2,
+        max_size=8 * 1024 * 1024,
+    ) as ws:
+        ws.send(json.dumps({"type": "subscriptions.set", "chatIDs": ["*"], "requestID": "p3"}))
+        for payload in ws:
+            event = json.loads(payload)
+            if not isinstance(event, dict) or event.get("type") == "error":
+                return
+            # Consumers fetch authoritative records over HTTP.
+            event.pop("entries", None)
+            yield event
 
 
 def events(token, inbox):
     delay = 1
     while True:
         try:
-            with connect(
-                "ws://127.0.0.1:23373/v1/ws",
-                additional_headers={"Authorization": "Bearer " + token},
-                proxy=None,
-                open_timeout=8,
-                close_timeout=2,
-                max_size=8 * 1024 * 1024,
-            ) as ws:
-                ws.send(json.dumps({"type": "subscriptions.set", "chatIDs": ["*"], "requestID": "p3"}))
-                for payload in ws:
-                    event = json.loads(payload)
-                    if not isinstance(event, dict) or event.get("type") == "error":
-                        break
-                    if event.get("type") == "subscriptions.updated":
-                        delay = 1
-                    # Only trust complete HTTP records, never partial updates.
-                    event.pop("entries", None)
-                    inbox.put(event)
+            for event in websocket_events(token):
+                if event.get("type") == "subscriptions.updated":
+                    delay = 1
+                inbox.put(event)
         except (OSError, ValueError, WebSocketException, EOFError):
             delay = max(2, delay)
         inbox.put({"type": "offline"})
@@ -47,7 +53,8 @@ def events(token, inbox):
 
 
 class Sync:
-    def __init__(self, store: Archive, api, allowed):
+    def __init__(self, store: Archive, api, allowed, *, inbox=None):
+        self.inbox = inbox
         self.store = store
         self.api = api
         self.allowed = NETWORKS.intersection(allowed)
@@ -149,6 +156,8 @@ class Sync:
         if kind == "message.deleted":
             self.store.delete(key, event.get("ids") or [])
         elif kind == "message.upserted":
+            if self.inbox:
+                self.inbox.notify(key, event.get("ids") or [])
             for mid in event.get("ids") or []:
                 if (
                     isinstance(mid, str)
@@ -187,6 +196,8 @@ class Sync:
             self.lookup()
             return True
         self.lookup_turn = True
+        if self.inbox and self.inbox.advance(self):
+            return True
         if not self.front:
             return False
         key, _ = self.front.popitem(last=False)
@@ -221,7 +232,10 @@ class Sync:
 
 def run_sync(api, path, allowed, token):
     store = Archive(path)
-    sync = Sync(store, api, allowed)
+    from .wechat_listener import WeChatInbox
+
+    inbox_worker = WeChatInbox(store) if "WeChat" in allowed else None
+    sync = Sync(store, api, allowed, inbox=inbox_worker)
     inbox = Queue(maxsize=256)
     threading.Thread(target=events, args=(token, inbox), daemon=True).start()
     try:

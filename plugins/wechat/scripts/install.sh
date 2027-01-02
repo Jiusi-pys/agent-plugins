@@ -33,6 +33,18 @@ done
 if [[ ! -e "$config/networks" ]]; then
     printf '%s\n' WeChat Telegram > "$config/networks"
 fi
+archive="$HOME/.local/state/beeper-personal/archive.sqlite3"
+if [[ -e "$archive" ]]; then
+    .venv/bin/python - "$archive" <<'PYTHON'
+import sqlite3, sys
+with sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True) as db:
+    if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+        sys.exit("Stop archive writers and run .venv/bin/python scripts/migrate_archive.py --offline first")
+PYTHON
+fi
+if [[ -e "$units/beeper-personal-wechat-listener.service" ]]; then
+    systemctl --user disable --now beeper-personal-wechat-listener.service
+fi
 for mode in worker sync http; do
     cat > "$units/beeper-personal-$mode.service" <<EOF
 [Unit]
@@ -96,7 +108,7 @@ for i in {1..30}; do
     if [[ $(curl --noproxy '*' -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8000/mcp || true) == 401 ]] &&
        systemctl --user is-active --quiet beeper-personal-worker.service &&
        systemctl --user is-active --quiet beeper-personal-sync.service; then
-        .venv/bin/python scripts/check_mcp.py && systemctl --user enable --now beeper-personal-backup.timer && exit 0
+        .venv/bin/python scripts/check_mcp.py && systemctl --user enable --now beeper-personal-backup.timer && bash scripts/install-dashboard.sh && exit 0
     fi
     sleep 1
 done

@@ -1,0 +1,824 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="same-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>微信跟进台</title>
+<style>
+:root {
+  --ink:#172f2c; --sub:#607570; --line:#dfe8e4; --paper:#fff; --bg:#f3f6f4;
+  --brand:#087656; --tint:#e5f6ed; --light:#f0f6f3; --warm:#985308; --warn:#fff3dc;
+  --radius:16px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+p,h1,h2,h3,h4{margin:0}
+h1{font-weight:700;font-size:22px;letter-spacing:.02em}
+h2{font-size:20px}h3{font-size:16px}small,.small{font-size:13px;color:var(--sub)}
+button,input,select{font:inherit;color:inherit;min-width:0}
+button,input:not([type=checkbox],[type=radio]),select{border:1px solid #d3e0db;background:var(--paper);border-radius:9px;padding:8px 13px;font-size:14px;min-height:39px}
+button,select,summary,label:has(input:is([type=checkbox],[type=radio])),input:is([type=checkbox],[type=radio]){cursor:pointer}
+button{display:inline-flex;gap:7px;align-items:center;justify-content:center;font-weight:500;transition:background .15s,border-color .15s}
+button:hover,select:hover,.choice:hover{background:var(--light);border-color:#9ac3b5}
+:focus-visible{outline:3px solid #48bfa1;outline-offset:2px}
+button:disabled{opacity:.5;cursor:default}
+body.busy button{pointer-events:none}
+.primary{color:white;background:var(--brand);border-color:var(--brand)}
+.primary:hover{background:#055c43;border-color:#055c43}
+.quiet{background:none;border:1px solid transparent;color:var(--brand);padding:6px 9px}
+.quiet:hover{border-color:transparent;background:var(--light)}
+.square{padding:9px;min-width:40px;min-height:40px}
+svg{flex:none;display:block}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.spread{justify-content:space-between}
+.stack{display:grid;gap:14px}.grow{flex:1;min-width:0}
+main>*,:is(.stack,.row,.entry)>*{min-width:0}
+.shell{width:min(1192px,94vw);margin:auto}
+header{padding:23px 0 20px}
+.logo{width:46px;height:46px;border-radius:15px;color:white;background:var(--brand);display:grid;place-items:center}
+.brand,.health{gap:12px;flex-wrap:nowrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor}
+.health{text-align:right}.health strong{font-size:14px;font-weight:500;display:inline-flex;align-items:center;gap:7px}
+.health small{display:block;font-size:12px}
+.good{color:var(--brand)}.late{color:var(--warm)}
+nav{gap:18px}
+nav button,.tabs button{border:0;padding:9px 0 12px;border-radius:0;color:var(--sub);background:none}
+nav button{font-size:16px;gap:8px}
+nav button:hover,.tabs button:hover{background:none;color:var(--brand)}
+nav button[aria-pressed=true],.tabs button[aria-pressed=true]{color:var(--brand);box-shadow:inset 0 -3px var(--brand);font-weight:600}
+nav .pill{min-width:22px;padding:1px 6px;justify-content:center}
+.bar{border-bottom:1px solid #d5e2db;margin-bottom:20px;align-items:flex-end}
+.bar>div.row{padding-bottom:8px}
+.bar>div.row button{min-height:36px;padding:6px 11px}
+main{display:grid;grid-template-columns:minmax(367px,.85fr) minmax(0,1.33fr);gap:18px;align-items:start}
+.panel,dialog{background:var(--paper);border-radius:var(--radius);border:1px solid var(--line);overflow:hidden;}
+.panel{box-shadow:0 2px 5px #132b2504}
+.head{padding:18px 20px 10px}.pad{padding:20px 22px}
+.rule{border-top:1px solid var(--line)}
+.pill{padding:3px 9px;font-size:12px;display:inline-flex;align-items:center;gap:5px;border-radius:7px;line-height:1.65;font-weight:500}
+.green{color:var(--brand);background:var(--tint)}.blue{color:#2e6597;background:#ebf3ff}
+.plum{color:#855680;background:#f7ecf6}.gray{color:#51665f;background:#eef2f0}.amber{color:var(--warm);background:var(--warn)}
+.tabs{display:flex;justify-content:space-between;padding:0 20px;border-bottom:1px solid var(--line);gap:8px}
+.tabs button{white-space:nowrap;gap:4px;padding:8px 0 12px}
+.tabs small{font-weight:400;color:inherit}
+.scroll{overflow:auto;max-height:56vh;overscroll-behavior:contain}
+.entry{width:100%;display:grid;grid-template-columns:40px minmax(0,1fr) auto;gap:13px;padding:16px 19px;text-align:left;border:none;border-radius:0}
+.entry+.entry{border-top:1px solid var(--line)}
+.entry[aria-pressed=true]{background:#edf8f2;box-shadow:inset 4px 0 var(--brand)}
+.avatar{width:40px;height:40px;display:grid;place-items:center;border-radius:14px;font-size:17px;font-weight:600}
+.entry b{font-size:15px;font-weight:600}
+.entry .row{gap:6px}
+.entry small{display:block;font-weight:400;margin-top:3px}
+.ellipsis{max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.side{text-align:right;font-size:13px;max-width:100px}
+.pager{padding:9px 14px}
+.blank{display:grid;justify-items:center;text-align:center;gap:6px;padding:33px 22px;color:var(--sub);font-size:13px}
+.blank strong{color:var(--ink);font-size:15px;font-weight:500}
+.blank>svg{margin-bottom:5px;color:#7ba899}
+.mirrors{max-height:28vh}
+.mirror{padding:12px 20px;display:flex;border:0;border-radius:0;border-top:1px solid var(--line);width:100%;gap:10px;text-align:left}
+.mirror small{display:block;font-weight:400}
+.welcome{position:relative;text-align:center;padding:40px 28px 36px;background:radial-gradient(ellipse 80% 75% at 50% 0%,#e4f7ee,transparent)}
+.welcome>svg{width:min(220px,80%);margin:0 auto 13px}
+.welcome h2{font-size:23px}
+.welcome p{color:var(--sub);font-size:14px;max-width:410px;margin:9px auto 21px}
+.guide{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:0 27px;padding:23px 0 26px}
+.guide>div{display:grid;align-content:start;gap:5px}
+.guide svg{color:var(--brand);margin-bottom:5px}
+.summary h2{font-size:22px;margin:9px 0 5px}
+.banner{display:flex;gap:9px;align-items:center;font-size:14px;line-height:1.65;padding:11px 14px;border-radius:10px;margin-top:14px}
+.notice{border:1px solid #eedabb;background:#fff8ec;margin:0 0 15px}
+.notice[hidden], [hidden]{display:none!important}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin:17px 0 0}
+.bubbles{display:flex;flex-direction:column;gap:13px;max-height:340px;margin-top:14px;overflow:auto}
+.message{align-self:flex-start;max-width:87%}
+.message small{display:block;margin-bottom:3px;font-size:12px}
+.bubble{white-space:pre-wrap;background:#f1f4f2;padding:9px 13px;border-radius:2px 13px 13px 13px}
+.mine{align-self:flex-end}.mine small{text-align:right}.mine .bubble{background:#e1f4e9;border-radius:13px 2px 13px 13px}
+.log{display:grid;grid-template-columns:126px minmax(0,1fr) auto;align-items:baseline;gap:9px;padding-top:11px;font-size:14px}
+footer{margin:16px 0 30px}
+.search{position:relative;display:block}
+.search svg{position:absolute;top:50%;left:12px;transform:translateY(-50%);color:var(--sub)}
+.search input[type=search]{padding-left:37px}
+fieldset{min-width:0;margin:0;border:0;padding:0}
+label,legend{font-size:14px;display:block}
+legend{padding:0 0 6px}
+input:not([type=checkbox],[type=radio]),select{width:100%;display:block}
+label>input:not([type=checkbox],[type=radio]),label>select{margin-top:5px}
+input:is([type=checkbox],[type=radio]){accent-color:var(--brand);width:17px;height:17px;flex:none;margin:0}
+input::placeholder{color:#748883}
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.options{display:flex;flex-wrap:wrap;gap:8px}
+.choice{display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:9px;padding:8px 11px}
+.choice:has(:checked){background:var(--tint);color:var(--brand);border-color:#9ac3b5}
+.choices{border:1px solid var(--line);border-radius:10px;max-height:200px;overflow:auto;margin-top:8px}
+.choices .choice{border:0;border-radius:0;gap:11px}
+.choices .choice+.choice{border-top:1px solid var(--line)}
+.choices small{display:block;margin-top:3px}
+.except{display:grid;align-items:center;gap:10px;grid-template-columns:1fr minmax(118px,auto);font-size:14px}
+.except select{margin:0}
+summary{color:var(--brand);font-size:14px;font-weight:500}
+details[open] summary{margin-bottom:10px}
+dialog{width:min(565px,96vw);color:inherit;padding:0;max-height:92dvh;box-shadow:0 18px 50px #0c332734;border:none}
+dialog::backdrop{background:#16362e60}
+dialog form{display:flex;flex-direction:column;max-height:92dvh}
+dialog .head,dialog .foot{flex:none;padding:13px 19px}
+dialog .head{border-bottom:1px solid var(--line)}
+dialog .body{overflow:auto;overscroll-behavior:contain;padding:18px 20px;gap:16px}
+.foot{justify-content:flex-end}.problem{width:100%;color:#9f381d;font-size:14px}
+body:has(dialog[open]){overflow:hidden}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:25px;padding:12px 18px;max-width:min(92vw,540px);width:max-content;border-radius:12px;background:#173d34;color:white;box-shadow:0 5px 20px #132b251b;font-size:14px}
+#toast:empty{display:none}
+@media(max-width:970px){
+  main{gap:12px}.entry{padding:14px;gap:9px}.tabs{padding:0 14px}
+  .guide{margin:0 18px;gap:12px}.pad{padding:17px}
+}
+@media(max-width:810px){
+  main{display:flex;flex-direction:column;align-items:stretch}
+  #side{display:contents}#tray{order:3}.scroll{max-height:39vh}.mirrors{max-height:33vh}
+  .bar{margin-bottom:13px}header{padding:16px 0 12px}
+  .welcome{padding:21px 15px}.welcome>svg{width:158px}
+  .welcome h2,.summary h2{font-size:20px}
+  dialog{width:min(560px,96vw)}.entry{padding:12px 14px}
+  .blank{padding:22px 16px}
+}
+@media(max-width:560px){
+  body{font-size:14px}.shell{width:94vw}
+  h1{font-size:19px}h2{font-size:18px}h3{font-size:15px}
+  .brand,.health{gap:7px}.brand small,.health small,nav svg{display:none}
+  .logo{width:37px;height:37px;border-radius:12px}
+  .health strong{font-size:13px}
+  .bar{gap:5px}.bar>div.row{gap:4px}.bar>div.row button{padding:6px 8px;font-size:13px}
+  .bar>div.row button svg{display:none}
+  nav.row{gap:13px}nav button{font-size:15px;gap:4px}
+  .head,.pad{padding:14px}.head{padding-bottom:9px}
+  .tabs{gap:5px;overflow:auto;padding:0 12px}.tabs button{font-size:13px}
+  .tabs small{font-size:12px}
+  .guide{grid-template-columns:1fr;padding:16px 0;gap:13px}
+  .guide>div{grid-template-columns:24px 1fr;align-items:center;gap:1px 9px}
+  .guide svg{grid-row:1/3;margin:0}
+  .toolbar{gap:7px}.toolbar button{font-size:13px;padding:8px 11px}
+  .message{max-width:94%}
+  .log{grid-template-columns:minmax(0,1fr) auto;gap:1px 6px}.log>:first-child{grid-column:1/-1}
+  dialog .body,dialog .head,dialog .foot{padding:13px 14px}
+  .split{grid-template-columns:1fr}
+  footer.row{gap:2px}.row:has(>.health){gap:4px}
+  #toast{bottom:14px}
+}
+@media(max-width:390px){.bar>div.row button.quiet{display:none}.entry{grid-template-columns:32px minmax(0,1fr) auto}.avatar{width:32px;height:32px;border-radius:11px}}
+@media(pointer:coarse){button,.choice,select,input:not([type=checkbox],[type=radio]){min-height:44px}input:not([type=checkbox],[type=radio]),select{font-size:16px}}
+</style>
+</head>
+<body>
+<div class="shell">
+<header class="row spread">
+  <div class="row brand">
+    <div class="logo">
+      <svg viewBox="0 0 32 32" width="29" height="29" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <path d="M10 24 4 28V12Q4 5 11 5H21Q28 5 28 12V17Q28 24 21 24Z"/>
+        <path d="m11 14 3.5 3.5L22 10"/>
+      </svg>
+    </div>
+    <div><h1>微信跟进台</h1><small>本机私聊 · 仅模拟提醒</small></div>
+  </div>
+  <div class="row health"><div id="health" role="status">正在连接</div><div id="refresh"></div></div>
+</header>
+<div class="row spread bar">
+  <nav class="row" aria-label="视图" id="nav"></nav>
+  <div class="row" id="actions"></div>
+</div>
+<div id="notice" class="banner notice" role="alert" hidden></div>
+<main>
+  <aside id="side" class="stack">
+    <section class="panel" id="list" aria-label="列表"></section>
+    <section class="panel" id="tray" aria-label="本地模拟提醒"></section>
+  </aside>
+  <section class="panel" id="detail" aria-label="详情" tabindex="-1">
+    <div class="blank">正在读取本机跟进记录…</div>
+  </section>
+</main>
+<footer class="row spread small">
+  <span>仅在本机处理，不发送微信消息或手机通知。</span>
+  <span id="updated">上海时间</span>
+</footer>
+</div>
+<dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+<div role="status" id="toast"></div>
+<template id="intro">
+  <div class="welcome">
+    <svg viewBox="0 0 230 138" fill="none" aria-hidden="true">
+      <rect x="40" y="0" width="150" height="138" rx="69" fill="#d7f3e6"/>
+      <path d="M17 60Q2 4 102 35T218 76Q230 117 130 96T17 60Z" stroke="#90cdb5" stroke-width="1.2" stroke-dasharray="4 5"/>
+      <g transform="rotate(-6 100 65)">
+        <path d="M54 48Q54 28 74 28H123Q143 28 143 48V80Q143 100 123 100H85L54 116Z" fill="#0a825f"/>
+        <path d="M75 57H118M75 72H99" stroke="white" stroke-width="6" stroke-linecap="round"/>
+      </g>
+      <circle cx="151" cy="87" r="29" fill="white" stroke="#b2ddcc" stroke-width="2"/>
+      <path d="m139 87 8 8 16-17" stroke="#0a825f" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="191" cy="38" r="6" fill="#efb257"/><circle cx="21" cy="61" r="5" fill="#72c7a3"/>
+      <path d="M30 92v12m-6-6h12m124-81v10m-5-5h10" stroke="#64b69a" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+    <h2>从第一位联系人开始</h2>
+    <p>从本机微信私聊中选择需要跟进的人。绑定后跟进新消息，历史消息可按需手动补记。</p>
+    <div class="start"></div>
+  </div>
+  <div class="guide rule"></div>
+</template>
+<script>
+'use strict';
+// All text from the local archive enters the page through text nodes.
+const by = id => document.getElementById(id);
+function el(tag, cls, ...children) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  node.append(...children.filter(child => child != null));
+  return node;
+}
+const box = (cls, ...children) => el('div', cls, ...children);
+const span = (cls, ...children) => el('span', cls, ...children);
+const small = text => el('small', '', text);
+const pill = (text, color='gray') => span('pill '+color, text);
+const paths = {
+  refresh:'M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-15-2M4 14a8 8 0 0 0 15 2',
+  list:'m3 6 2 2 4-4m-6 13 2 2 4-4M12 6h9M12 17h9',
+  people:'M14 21v-2a6 6 0 0 0-12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 4a4 4 0 0 1 0 7m1 3q5 1 5 7',
+  add:'M5 12h14M12 5v14',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
+  close:'M5 5l14 14M5 19 19 5',
+  bell:'M4 17h16l-2-4V9a6 6 0 1 0-12 0v4ZM10 20q2 3 4 0M12 2V1',
+  time:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6v6l4 2',
+  check:'m4 12 5 5L20 6',
+  box:'M3 13 7 4h10l4 9v6H3ZM3 13h5q4 7 8 0h5',
+  right:'m9 5 7 7-7 7',
+  edit:'m4 15 12-12 5 5L9 20l-6 1 1-6m9-9 5 5',
+  talk:'M4 21V7q0-4 4-4h9q4 0 4 4v7q0 4-4 4H9ZM9 9h7M9 13h4',
+  info:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 11v5m0-9v.1'
+};
+function icon(name, size=17) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  for (const [key,value] of Object.entries({width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'})) svg.setAttribute(key,value);
+  const path = document.createElementNS(svg.namespaceURI,'path');
+  path.setAttribute('d',paths[name]);
+  svg.append(path);
+  return svg;
+}
+function button(text, fn, cls='', glyph='') {
+  const btn = el('button',cls,glyph ? icon(glyph) : null,text);
+  btn.type = 'button';
+  btn.onclick = fn;
+  return btn;
+}
+function square(label, glyph, fn) {
+  const btn = button('',fn,'square',glyph);
+  btn.setAttribute('aria-label',label);
+  btn.title = label;
+  return btn;
+}
+function pressed(btn, value) {
+  btn.setAttribute('aria-pressed',String(value));
+  return btn;
+}
+const blank = (title, note) => box('blank',icon('box',31),el('strong','',title),note);
+const dialog = by('dialog');
+const pageSize = 100;
+const filters = {pending:'待办', reply:'待回复', task:'待行动', review:'待核对', history:'已归档'};
+const reasons = {
+  opened:'建立跟进', suggested:'建议一项行动', answered:'检测到本人答复', committed:'识别到承诺',
+  ambiguous_reply:'答复需要核对', source_changed:'来源消息已变化', source_removed:'来源消息已撤回或隐藏',
+  outbound_changed:'本人消息已变化', policy_changed:'跟进规则已调整', manual:'手动补记',
+  done:'标为完成', dismiss:'忽略或标记误报', snooze:'延后复核', reopen:'重新打开',
+  accept:'确认行动', reschedule:'调整时间', merge:'合入另一项行动', merged:'已合并到其他行动',
+  split:'拆出独立行动', split_from:'从原行动拆分建立'
+};
+const actors = {user:'本人',engine:'自动识别',reminders:'模拟提醒'};
+const relations = {classmate:'blue', family:'green', partner:'plum'};
+const kindName = item => item.kind==='reply' ? '待回复' : '待行动';
+const localStamp = ms => new Date(ms + 8*3600000).toISOString().slice(0,16);
+function date(ms, compact=false) {
+  if (ms == null) return '未定时间';
+  const t = localStamp(ms), now = localStamp(Date.now());
+  if (compact && t.slice(0,10)===now.slice(0,10)) return t.slice(11);
+  return t.slice(t.slice(0,4)===now.slice(0,4) ? 5 : 0).replace('T',' ');
+}
+let data, view='items', filter='pending', offset=0, focusItem=null, focusPerson=null;
+let searchText='', serial=0, writing=false, toastTimer;
+const person = id => data.people.find(p=>p.person_id===id);
+const tagName = id => data.tags.find(t=>t.tag_id===id)?.name || id;
+const muted = p => p?.muted || p?.tags.includes('silent');
+function inheritance(event,tags) {
+  if (!Array.isArray(event.tag_ids)) return '跟随标签';
+  const sources=event.tag_ids.filter(id=>tags.includes(id));
+  return sources.length ? '来自'+sources.map(tagName).join('、') : '标签未订阅';
+}
+function notify(message) {
+  clearTimeout(toastTimer);
+  by('toast').textContent = message;
+  toastTimer = setTimeout(()=>by('toast').replaceChildren(),3500);
+}
+function notice(message) {
+  by('notice').hidden = !message;
+  by('notice').replaceChildren(icon('info'),span('grow',message));
+}
+async function request(path, body) {
+  const options = {cache:'no-store',mode:'same-origin',redirect:'error',signal:AbortSignal.timeout(18000)};
+  if (body) Object.assign(options,{
+    method:'POST',headers:{'Content-Type':'application/json','X-Wechat-Dashboard':'1'},body:JSON.stringify(body)
+  });
+  let response, result;
+  try {
+    response = await fetch('/api/'+path,options);
+    result = await response.json();
+  } catch {
+    throw new Error(body ? '暂时无法确认保存结果，请刷新后核对。' : '读取失败，请确认本机跟进服务已运行后刷新。');
+  }
+  if (!response.ok || result.error || (body && !result.ok)) throw new Error(result.error || '操作失败，请刷新后核对。');
+  return result;
+}
+async function change(payload,message) {
+  if (writing) return;
+  writing = true;
+  ++serial;
+  document.body.classList.add('busy');
+  try {
+    const saved=await request('change',payload);
+    dialog.close();
+    if (payload.op==='person') {
+      view='people'; searchText='';
+      focusPerson=saved.person_id || payload.person_id || null;
+    } else if (payload.op==='split') {
+      filter='review'; offset=0; view='items'; focusItem=saved.followup_id;
+    } else if (payload.op==='manual' || payload.op==='reopen') {
+      filter='pending'; offset=0; view='items'; focusItem=saved.followup_id || payload.followup_id || null;
+    }
+    notify(message);
+    await refresh();
+  } catch (err) {
+    if (dialog.open) by('problem').textContent = err.message;
+    else { notice(err.message); by('notice').scrollIntoView({block:'nearest'}); }
+  } finally {
+    writing=false;
+    document.body.classList.remove('busy');
+  }
+}
+async function refresh(background=false) {
+  const id = ++serial;
+  const query = new URLSearchParams({offset,filter});
+  try {
+    const next = await request('state?'+query);
+    if (id!==serial || (background && dialog.open)) return;
+    if (!next.items.length && offset>0) {
+      offset=Math.max(0,offset-pageSize);
+      return refresh();
+    }
+    const unchanged = background && JSON.stringify(data?.items)===JSON.stringify(next.items)
+      && JSON.stringify(data?.counts)===JSON.stringify(next.counts)
+      && JSON.stringify(data?.people)===JSON.stringify(next.people)
+      && JSON.stringify(data?.reminders)===JSON.stringify(next.reminders);
+    data = next;
+    renderHealth();
+    if (!unchanged) render();
+    else if (view==='items') {
+      const a=data.items.find(i=>i.followup_id===focusItem);
+      if (a) showHistory(by('sources'),a.followup_id);
+    }
+  } catch(err) {
+    if (id!==serial) return;
+    by('health').replaceChildren(el('strong','late',span('dot'),' 暂时离线'));
+    notice(err.message);
+    if (!data) by('detail').replaceChildren(blank('未获取到跟进记录','可用右上角刷新按钮重试。'));
+  }
+}
+function renderHealth() {
+  const h=data.health;
+  const status=h.online ? '同步在线' : '同步待恢复';
+  by('health').replaceChildren(el('strong',h.online?'good':'late',span('dot'),status),
+    small(h.heartbeat_ms ? '上次心跳 '+date(h.heartbeat_ms,true) : '等待服务心跳'));
+  by('updated').textContent='上海时间 · '+date(Date.now())+' 刷新';
+  const msgs=[];
+  if (!h.online) msgs.push('同步尚未就绪，请核对最新聊天后再处理事项。');
+  if (h.review_count) msgs.push('同步中有 '+h.review_count+' 条记录待核对。');
+  notice(msgs.join(' '));
+}
+function render() {
+  const contacts = view==='people';
+  function switchView(next) { view=next; render(); }
+  const peopleBtn = button('联系人',()=>switchView('people'),'','people');
+  peopleBtn.append(pill(data.people.length,contacts?'green':'gray'));
+  by('nav').replaceChildren(pressed(button('跟进事项',()=>switchView('items'),'','list'),!contacts),pressed(peopleBtn,contacts));
+  by('actions').replaceChildren();
+  if (data.people.length) by('actions').append(button('补记漏报',()=>manualForm(),'quiet','edit'));
+  if (data.people.length || contacts) by('actions').append(button('添加联系人',()=>personForm(),'primary','add'));
+  if (contacts) contactList(); else itemList();
+  reminderList();
+}
+function itemList() {
+  const tabs=box('tabs');
+  for (const [key,label] of Object.entries(filters)) {
+    const btn=button(label,()=>{filter=key; offset=0; focusItem=null; refresh();});
+    btn.append(small(data.counts[key]));
+    tabs.append(pressed(btn,key===filter));
+  }
+  const list=by('list');
+  const scrollTop=list.querySelector('.scroll')?.scrollTop || 0;
+  const rows=box('scroll');
+  list.replaceChildren(box('head row spread',el('h3','','我的事项'),small('共 '+data.total+' 项')),tabs,rows);
+  const selected=data.items.find(i=>i.followup_id===focusItem) || data.items[0];
+  focusItem=selected?.followup_id;
+  if (!selected) rows.append(blank('这里暂无事项',data.people.length?'可切换分类，或从聊天记录补记。':'添加联系人后在这里查看新事项。'));
+  for (const i of data.items) {
+    const p=person(i.person_id);
+    const stamp=i.state==='pending' ? i.wake_ms : null;
+    const status=span('side '+(i.reminded?'late':''),stamp ? date(stamp,true) : '',small(stateLabel(i,p)));
+    const detail=span('',span('row',el('b','ellipsis',p?.alias || '联系人'),pill(kindName(i),i.kind==='task'?'blue':'green')),el('small','ellipsis',i.title));
+    rows.append(entry(p,detail,status,i===selected,()=>{focusItem=i.followup_id; itemDetail(i);}));
+  }
+  if (data.total>pageSize) {
+    const page=delta=>{offset+=delta; focusItem=null; list.querySelector('.scroll').scrollTop=0; refresh();};
+    const prev=button('上一页',()=>page(-pageSize),'quiet'), next=button('下一页',()=>page(pageSize),'quiet');
+    prev.disabled=offset===0; next.disabled=offset+pageSize>=data.total;
+    list.append(box('row spread pager rule',prev,small((offset+1)+' – '+(offset+data.items.length)),next));
+  }
+  rows.scrollTop=scrollTop;
+  if (selected) itemDetail(selected); else intro();
+}
+function entry(p,middle,tail,active,select) {
+  const btn=pressed(button('',()=>{
+    for (const row of by('list').querySelectorAll('.entry')) pressed(row,row===btn);
+    select();
+    if (matchMedia('(max-width:810px)').matches) {
+      by('detail').focus({preventScroll:true});
+      by('detail').scrollIntoView({block:'start'});
+    }
+  },'entry'),active);
+  btn.append(span('avatar '+(relations[p?.primary_tag] || 'gray'),Array.from(p?.alias || '微')[0]),middle,tail);
+  return btn;
+}
+function intro() {
+  if (data.people.length) {
+    const empty=blank('当前没有选中事项','可以在联系人页调整规则，或从历史私聊补记跟进事项。');
+    empty.append(button('补记漏报',()=>manualForm(),'','edit'));
+    by('detail').replaceChildren(empty);
+    return;
+  }
+  const fragment=by('intro').content.cloneNode(true);
+  fragment.querySelector('.start').append(button('添加联系人',()=>personForm(),'primary','add'));
+  for (const [glyph,title,note] of [
+    ['people','选择私聊','核对微信身份，设定关系标签。'],
+    ['time','设置宽限','跟进待回复，也可单独确认行动。'],
+    ['bell','本机提醒','到期复核后，仅在这里显示。']
+  ]) fragment.querySelector('.guide').append(box('',icon(glyph,22),el('strong','',title),small(note)));
+  by('detail').replaceChildren(fragment);
+}
+function stateLabel(i,p) {
+  if (i.merged) return '已合并';
+  if (i.state!=='pending') return i.state==='done' ? '已完成' : '已忽略';
+  if (i.stage==='review') return '待核对';
+  if (i.stage==='proposal') return '待确认';
+  if (muted(p)) return '已静默';
+  if (i.reminded) return '提醒中';
+  if (i.wake_ms>i.due_ms && i.due_ms!=null) return '已延后';
+  return i.wake_ms==null ? '时间未定' : i.wake_ms<=Date.now() ? '到期待复核' : '跟进中';
+}
+function reminderList() {
+  const rows=box('scroll mirrors');
+  by('tray').replaceChildren(box('head row spread',el('h3','row',icon('bell'),'模拟提醒',pill(data.reminders.length)),pill('仅本机','green')),rows);
+  if (!data.reminders.length) rows.append(box('pad small','暂无到期提醒。'));
+  for (const r of data.reminders) {
+    const btn=button('',()=>reminderDialog(r),'mirror');
+    btn.append(span('grow','微信 · '+kindName(r),small(r.ref+' · 查看详情')),icon('right'));
+    rows.append(btn);
+  }
+}
+function itemChange(i,op,extra={}) {
+  return change({op,followup_id:i.followup_id,revision:i.revision,...extra},reasons[op]+' · 已保存');
+}
+function itemDetail(i) {
+  const p=person(i.person_id), open=i.state==='pending', task=i.kind==='task';
+  const status=stateLabel(i,p);
+  const badge=box('row',pill(kindName(i),task?'blue':'green'),el('strong','',p?.alias || '联系人'));
+  if (p?.primary_tag) badge.append(pill(tagName(p.primary_tag),relations[p.primary_tag]));
+  const head=box('pad summary',box('row spread',badge,small('事项 #'+i.followup_id)),
+    el('h2','',i.title),small(date(i.opened_ms)+' 建立'));
+  const notes=[status];
+  if (open) {
+    if (i.stage==='proposal') notes.push('确认后单独跟进行动');
+    else if (i.stage==='review') notes.push(task ? '请核对消息，确认行动与时间' : '请核对关联消息');
+    if (i.wake_ms!=null) notes.push(date(i.wake_ms)+(i.stage==='proposal'?' 建议时间':' 复核'));
+    if (i.due_ms && i.wake_ms!==i.due_ms) notes.push('原定 '+date(i.due_ms));
+    if (muted(p) && status!=='已静默') notes.push('已静默');
+  }
+  head.append(box('banner '+(open && (i.reminded || i.stage==='review')?'amber':'green'),
+    icon(open?'time':'check'),notes.join(' · ')));
+  const tools=box('toolbar');
+  if (open) {
+    const accept=task && i.stage!=='active';
+    if (accept) tools.append(button('确认行动',()=>timeForm(i,true),'primary','check'));
+    tools.append(button('标为完成',()=>itemChange(i,'done'),accept?'':'primary','check'));
+    if (i.stage==='active') tools.append(button('延后 30 分钟',()=>{
+      const until=Math.max(Date.now(),i.wake_ms || 0) + 30*60000;
+      itemChange(i,'snooze',{due_ms:until});
+    },'','time'));
+    if (i.stage!=='proposal' && !accept) tools.append(button('调整时间',()=>timeForm(i,false)));
+    tools.append(button('忽略 / 误报',()=>itemChange(i,'dismiss'),'quiet'));
+  } else if (!i.merged) tools.append(button('重新打开',()=>itemChange(i,'reopen'),'primary','refresh'));
+  else head.append(small('这项行动已并入其他行动，无法单独重新打开。'));
+  if (tools.childElementCount) head.append(tools);
+  const sources=box(''); sources.id='sources';
+  by('detail').replaceChildren(head,sources);
+  if (p) by('detail').append(box('pad rule row spread',el('strong','',p.alias),
+    box('row',button('个人规则',()=>personForm(p),'quiet','edit'),button('补记漏报',()=>manualForm(p),'','add'))));
+  showHistory(sources,i.followup_id);
+}
+function direction(m) { return m.is_sender==null ? '方向待核对' : m.is_sender ? '我' : '对方'; }
+function excerpt(m) { return m.text || (m.kind ? '〔'+m.kind+'〕' : '无可显示的正文'); }
+async function showHistory(container,id) {
+  if (!container) return;
+  if (!container.childElementCount) container.append(box('pad small','正在读取关联消息…'));
+  try {
+    const {item,messages,history,merge_candidates=[]}=await request('item?'+new URLSearchParams({id}));
+    if (!container.isConnected) return;
+    const bubbles=box('bubbles');
+    for (const m of messages) bubbles.append(box(m.is_sender?'message mine':'message',
+      small(direction(m)+' · '+date(m.ts)),box('bubble',excerpt(m))));
+    const title=box('row spread',el('h3','row','关联消息',small(messages.length+' 条')));
+    if (container.id==='sources' && item?.kind==='task' && item.state==='pending') {
+      const inbound=messages.filter(m=>m.role==='source' && m.is_sender===0);
+      const actions=box('row');
+      if (merge_candidates.length) actions.append(button('合并行动',()=>organize(item,'merge',merge_candidates),'quiet'));
+      if (inbound.length>1) actions.append(button('拆分行动',()=>organize(item,'split',inbound),'quiet'));
+      if (actions.childElementCount) title.append(actions);
+    }
+    const sources=box('pad rule',title,
+      messages.length ? bubbles : small('没有可见的关联消息。'));
+    const log=box('pad rule',el('h3','','处理记录'));
+    for (const h of history.sort((a,b)=>b.changed_ms-a.changed_ms)) {
+      log.append(box('log',small(date(h.changed_ms)),span('',reasons[h.reason_code] || h.reason_code),small(actors[h.actor] || h.actor)));
+    }
+    if (!history.length) log.append(small('暂无处理记录。'));
+    const scroll=container.querySelector('.bubbles')?.scrollTop;
+    container.replaceChildren(sources,log);
+    if (scroll!=null) bubbles.scrollTop=scroll;
+  } catch (err) {
+    container.replaceChildren(box('pad rule row spread',small(err.message),button('重新读取',()=>showHistory(container,id))));
+  }
+}
+function contactList() {
+  const q=searchBox('搜索别名或标签');
+  q.value=searchText;
+  const rows=box('scroll');
+  by('list').replaceChildren(box('head stack',box('row spread',el('h3','','已绑定联系人'),small(data.people.length+' 人')),q.parentElement),rows);
+  function draw() {
+    searchText=q.value;
+    const matches=data.people.filter(p=>[p.alias,...p.tags.map(tagName)].some(t=>t.toLowerCase().includes(searchText.trim().toLowerCase())));
+    const selected=matches.find(p=>p.person_id===focusPerson) || matches[0];
+    focusPerson=selected?.person_id;
+    rows.replaceChildren();
+    for (const p of matches) {
+      const info=span('',el('b','ellipsis',p.alias),el('small','ellipsis',p.tags.map(tagName).join(' · ') || '未设置标签'));
+      rows.append(entry(p,info,muted(p)?pill('已静默','amber'):icon('right'),selected===p,()=>{focusPerson=p.person_id; profile(p);}));
+    }
+    if (!matches.length) rows.append(blank(data.people.length?'没有匹配的联系人':'尚未绑定联系人',''));
+    if (selected) profile(selected);
+    else if (!data.people.length) intro();
+    else by('detail').replaceChildren(blank('没有搜索结果','请试试其他别名或标签。'));
+  }
+  q.oninput=draw;
+  draw();
+}
+function profile(p) {
+  const heading=box('pad summary',box('row spread',el('h2','',p.alias),button('编辑规则',()=>personForm(p),'','edit')));
+  const badges=box('row');
+  if (p.primary_tag) badges.append(pill(tagName(p.primary_tag)+' · 主关系',relations[p.primary_tag]));
+  for (const t of p.tags) if (t!==p.primary_tag) badges.append(pill(tagName(t)));
+  heading.append(badges,box('banner '+(muted(p)?'amber':'green'),icon('bell'),
+    muted(p)?'静默中，保留本地跟进事项。':'已开启跟进，到期仅在本机模拟提醒。'));
+  const rules=box('pad rule stack',el('h3','','个人规则'),
+    box('row spread',span('small','回复宽限'),span('',p.wait_minutes==null?'跟随关系模板':p.wait_minutes+' 分钟')));
+  for (const e of data.events) {
+    const enabled=p.include.includes(e.event_id), blocked=p.exclude.includes(e.event_id);
+    rules.append(box('row spread',span('',e.name),enabled?pill('个人开启','green'):blocked?pill('个人关闭','amber'):pill(inheritance(e,p.tags))));
+  }
+  const fix=box('pad rule stack',el('h3','','补记事项'),small('从这位联系人的历史私聊中选择一条消息，手动添加待回复或待行动。'),
+    box('row',button('补记漏报',()=>manualForm(p),'primary','add')));
+  by('detail').replaceChildren(heading,rules,fix);
+}
+
+// Form controls live only for the lifetime of the dialog.
+function input(type,name,attrs={}) {
+  return Object.assign(el('input'),{type,name,...attrs});
+}
+function field(text,node) { return el('label','',text,node); }
+function select(name,choices,value) {
+  const s=el('select'); s.name=name;
+  for (const [id,text] of choices) s.append(new Option(text,id));
+  if (value!=null) s.value=value;
+  return s;
+}
+function searchBox(text) {
+  const q=input('search','q',{placeholder:text});
+  q.setAttribute('aria-label',text);
+  el('label','search',icon('search'),q);
+  return q;
+}
+function modal(title,body,submitText,save) {
+  const heading=el('h2','',title); heading.id='dialogTitle';
+  const problem=box('problem'); problem.id='problem'; problem.setAttribute('role','alert');
+  const close=()=>{if (!writing) dialog.close();};
+  const submit=el('button','primary',submitText);
+  submit.type='submit';
+  const form=el('form','',box('head row spread',heading,square('关闭','close',close)),
+    body,box('foot row rule',problem,button('取消',close),submit));
+  form.autocomplete='off';
+  form.onsubmit=ev=>{
+    ev.preventDefault();
+    problem.textContent='';
+    try { save(); } catch(err) { problem.textContent=err.message; }
+  };
+  dialog.replaceChildren(form);
+  dialog.oncancel=event=>{if (writing) event.preventDefault();};
+  dialog.onclose=()=>{if (!dialog.open) dialog.replaceChildren();};
+  dialog.showModal();
+  return submit;
+}
+function reminderDialog(r) {
+  const sources=box('');
+  const body=box('body stack',el('h3','',person(r.person_id)?.alias || '联系人'),span('',r.title),sources);
+  modal('模拟提醒 · '+r.ref,body,'标为完成',()=>itemChange(r,'done'));
+  showHistory(sources,r.followup_id);
+}
+function organize(item,op,options) {
+  const merging=op==='merge';
+  const title=merging ? '合并行动' : '拆分行动';
+  const explanation=merging
+    ? '当前行动保留原有计时。所选行动会归档，之后无法单独重新打开。'
+    : '选中的来信将成为一项独立行动，请重新确认时间。当前行动至少保留一条来信。';
+  const rows=box('choices');
+  const body=box('body stack',el('strong','','当前行动 #'+item.followup_id+' · '+item.title),
+    small('当前复核时间 · '+date(item.wake_ms)),
+    el('fieldset','',el('legend','',merging?'选择要合入的同类行动':'选择要拆出的来信'),rows),
+    box('banner amber',icon('info'),explanation));
+  let selected;
+  const submit=modal(title,body,merging?'确认合并':'确认拆分',()=>{
+    if (!selected) throw new Error('请先选择一项。');
+    const params=merging ? {other_id:selected.followup_id,other_revision:selected.revision} : {msg_pk:selected.msg_pk};
+    itemChange(item,op,params);
+  });
+  submit.disabled=true;
+  for (const option of options) {
+    const radio=input('radio',merging?'other_id':'msg_pk',{value:merging?option.followup_id:option.msg_pk});
+    radio.onchange=()=>{selected=option; submit.disabled=false;};
+    const label=merging?'#'+option.followup_id+' · '+option.title:excerpt(option);
+    const hint=merging?('wake_ms' in option ? date(option.wake_ms) : ''):date(option.ts);
+    rows.append(el('label','choice',radio,span('grow',label,small(hint))));
+  }
+}
+function dateInput(ms) {
+  const node=input('datetime-local','due_ms',{min:localStamp(Date.now()+60000),max:'9999-12-31T23:59'});
+  if (ms && ms>Date.now()+60000) node.value=localStamp(ms);
+  return node;
+}
+function due(node) {
+  if (!node.value) return null;
+  const stamp=Date.parse(node.value+'+08:00');
+  if (!Number.isFinite(stamp) || stamp<=Date.now()) throw new Error('请选择未来的有效时间。');
+  return stamp;
+}
+function timeForm(i,accept) {
+  const when=dateInput(i.due_ms); when.required=!accept;
+  const body=box('body stack',el('strong','',i.title),field('跟进时间（上海时间）',when),
+    small(accept?'可以留空，时间未定的行动会留在待办列表。':'保存后会按新时间复核此事项。'));
+  modal(accept?'确认行动':'调整时间',body,accept?'确认行动':'保存时间',()=>itemChange(i,accept?'accept':'reschedule',{due_ms:due(when)}));
+}
+function personForm(p) {
+  const body=box('body stack');
+  const alias=input('text','alias',{required:true,maxLength:60,value:p?.alias || '',placeholder:'仅在本机显示'});
+  let candidate;
+  const available=data.candidates.filter(c=>!c.person_id);
+  if (!p) {
+    const q=searchBox('搜索昵称、会话名或微信身份');
+    const list=box('choices');
+    body.append(el('fieldset','',el('legend','','选择历史微信私聊'),q.parentElement,list));
+    function draw() {
+      list.replaceChildren();
+      const query=q.value.trim().toLowerCase();
+      for (const c of available) {
+        const who=[...new Set([c.name,c.chat_title].filter(Boolean))].join(' · ') || '未命名私聊';
+        const identity=[c.account_id,c.sender_id].filter(Boolean).join(' / ') || '本机记录 #'+c.msg_pk;
+        if (!(who+' '+identity).toLowerCase().includes(query)) continue;
+        const radio=input('radio','msg_pk',{value:c.msg_pk,required:true,checked:c===candidate});
+        radio.onchange=()=>{
+          candidate=c;
+          alias.value=Array.from(c.name || c.chat_title || '').slice(0,60).join('');
+        };
+        list.append(el('label','choice',radio,span('grow',who,small(identity))));
+      }
+      if (!list.childElementCount) list.append(box('pad small',available.length?'没有匹配的私聊。':'暂无可绑定的私聊。请确认本地归档中有尚未绑定的微信来信。'));
+    }
+    q.oninput=()=>{candidate=null; alias.value=''; draw();};
+    q.onkeydown=ev=>{if(ev.key==='Enter') ev.preventDefault();};
+    draw();
+  }
+  const primary=select('primary_tag',data.tags.filter(t=>Object.hasOwn(relations,t.tag_id)).map(t=>[t.tag_id,t.name]),p?.primary_tag || '');
+  primary.prepend(new Option('请选择主关系',''));
+  primary.value=p?.primary_tag || '';
+  primary.required=true;
+  const wait=input('number','wait_minutes',{placeholder:'跟随模板',min:1,max:10080,step:1,value:p?.wait_minutes ?? ''});
+  const mute=input('checkbox','muted',{checked:Boolean(p?.muted)});
+  const others=box('options');
+  const options=data.tags.map(t=>{
+    const check=input('checkbox','tags',{value:t.tag_id,checked:t.tag_id!==p?.primary_tag && Boolean(p?.tags.includes(t.tag_id))});
+    others.append(el('label','choice',check,t.name));
+    return check;
+  });
+  body.append(field('联系人别名',alias),box('split',field('主关系标签',primary),field('个人宽限（分钟）',wait)),
+    el('fieldset','',el('legend','','额外标签 · 可多选'),others),
+    el('label','choice',mute,'个人静默，保留事项并暂停提醒'));
+  const exceptions=el('details','',el('summary','','个人订阅例外'));
+  exceptions.open=Boolean(p?.include.length || p?.exclude.length);
+  const fields=box('stack',small('标签订阅会合并。可为此人单独开启或关闭某类事件。'));
+  const subscriptions=data.events.map(e=>{
+    const mode=p?.exclude.includes(e.event_id)?'off':p?.include.includes(e.event_id)?'on':'inherit';
+    const control=select(e.event_id,[['inherit','跟随标签'],['on','个人开启'],['off','个人关闭']],mode);
+    fields.append(el('label','except',span('',e.name,el('br'),small('')),control));
+    return control;
+  });
+  const selectedTags=()=>[primary.value,...options.filter(c=>c.checked && c.value!==primary.value).map(c=>c.value)];
+  const syncTags=()=>{
+    for (const check of options) check.parentElement.hidden=check.value===primary.value;
+    const tags=selectedTags();
+    subscriptions.forEach((s,i)=>{
+      s.parentElement.querySelector('small').textContent=inheritance(data.events[i],tags);
+    });
+  };
+  primary.onchange=others.onchange=syncTags;
+  syncTags();
+  exceptions.append(fields);
+  body.append(exceptions,small('静默标签也会暂停提醒。保存不会回放历史私聊。'));
+  const submit=modal(p?'编辑联系人规则':'添加联系人',body,p?'保存规则':'绑定联系人',()=>{
+    if (!p && !candidate) throw new Error('请选择一位历史私聊联系人。');
+    if (!alias.value.trim()) throw new Error('请填写联系人别名。');
+    const ids=mode=>subscriptions.filter(s=>s.value===mode).map(s=>s.name);
+    change({op:'person',...(p ? {person_id:p.person_id} : {msg_pk:candidate.msg_pk}),
+      alias:alias.value.trim(),primary_tag:primary.value,tags:selectedTags(),wait_minutes:wait.value?Number(wait.value):null,
+      muted:mute.checked,include:ids('on'),exclude:ids('off')},p?'已保存个人规则':'联系人已绑定');
+  });
+  if (!p && !available.length) submit.disabled=true;
+}
+function manualForm(p) {
+  const who=select('person_id',data.people.map(contact=>[contact.person_id,contact.alias]),p?.person_id);
+  if (!p) { who.prepend(new Option('请选择联系人','')); who.value=''; }
+  who.required=true;
+  const q=searchBox('搜索此人的私聊来信');
+  q.maxLength=256;
+  const choices=box('choices');
+  const kind=select('kind',[['reply','待回复'],['task','待行动']]);
+  const when=dateInput();
+  const body=box('body stack',field('已绑定的联系人',who),
+    el('fieldset','',el('legend','','选择漏掉的消息'),q.parentElement,choices),
+    field('跟进类型',kind),field('跟进时间（上海时间，可留空）',when),
+    small('最多列出最近 100 条匹配来信。未设置时间的事项仅保留在本机列表。'));
+  let chosen, sequence=0, timer;
+  const submit=modal('补记漏报',body,'创建事项',()=>{
+    if (!chosen) throw new Error('请选择一条消息。');
+    change({op:'manual',person_id:who.value,msg_pk:chosen.msg_pk,kind:kind.value,due_ms:due(when)},'已手动补记');
+  });
+  function search(delay=0) {
+    const n=++sequence;
+    clearTimeout(timer);
+    chosen=null;
+    submit.disabled=true;
+    q.disabled=!who.value;
+    choices.replaceChildren(box('pad small',who.value?'正在查找消息…':'请先选择联系人。'));
+    if (!who.value) return;
+    timer=setTimeout(async()=>{
+      if (!choices.isConnected) return;
+      try {
+        const {messages}=await request('messages?'+new URLSearchParams({person_id:who.value,q:q.value.trim()}));
+        if (n!==sequence || !choices.isConnected) return;
+        choices.replaceChildren();
+        for (const m of messages) {
+          const radio=input('radio','msg_pk',{value:m.msg_pk});
+          radio.onchange=()=>{chosen=m; submit.disabled=false;};
+          choices.append(el('label','choice',radio,span('grow',excerpt(m),small(direction(m)+' · '+date(m.ts)))));
+        }
+        if (!messages.length) choices.append(box('pad small','暂无匹配消息，可调整关键词后重试。'));
+        choices.scrollTop=0;
+      } catch(err) {
+        if (n===sequence) choices.replaceChildren(box('pad small',err.message, button('重试',()=>search(),'quiet')));
+      }
+    },delay);
+  }
+  who.onchange=()=>{q.value=''; search();};
+  q.oninput=()=>search(280);
+  q.onkeydown=ev=>{if (ev.key==='Enter') {ev.preventDefault(); search();}};
+  search();
+}
+by('refresh').append(square('刷新','refresh',()=>refresh()));
+refresh();
+setInterval(()=>{
+  if (!document.hidden && !dialog.open && !writing && !document.activeElement.matches('input')) refresh(true);
+},30000);
+</script>
+</body>
+</html>

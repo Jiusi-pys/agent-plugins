@@ -17,6 +17,7 @@ from tempfile import TemporaryDirectory
 from .archive import ARCHIVE_ZONE, Archive, read_catalog, recent_cutoff
 from .archive_api import PageNotReady
 from .beeper import BeeperError, Unavailable
+from .migration import business_counts, verify
 
 LOG = logging.getLogger(__name__)
 FULL_SCOPE = "backup_scan_scope"
@@ -106,7 +107,8 @@ def scan_recent(api, path, key, since):
 def backfilled(db, key):
     row = db.execute(
         "SELECT active=1 AND backfilled=1 AND last_deep>0 AND older IS NULL "
-        "FROM chats WHERE account_id=? AND id=?", key
+        "FROM chats WHERE account_id=? AND id=?",
+        key,
     ).fetchone()
     return row is not None and row[0] == 1
 
@@ -134,10 +136,12 @@ def scan_chats(store, keys, scan):
 
 
 def visible_counts(db):
-    return dict(db.execute(
-        "SELECT network,count(*) FROM messages JOIN accounts USING(account_id) "
-        "WHERE deleted=0 GROUP BY network"
-    ))
+    return dict(
+        db.execute(
+            "SELECT network,count(*) FROM messages JOIN accounts USING(account_id) "
+            "WHERE deleted=0 GROUP BY network"
+        )
+    )
 
 
 def readonly(path):
@@ -157,16 +161,17 @@ def snapshot(path, keys):
             if not all(backfilled(source, key) for key in keys):
                 raise BeeperError("Archive scope no longer has complete history")
             expected = visible_counts(source)
+            expected_business = business_counts(source)
             source.backup(copy)
             copy.execute("DELETE FROM meta WHERE key=?", (FULL_SCOPE,))
             copy.commit()
             copy.execute("PRAGMA journal_mode=DELETE")
         with closing(readonly(staged)) as copy, closing(sqlite3.connect(restored)) as test:
             copy.backup(test)
+            verify(test)
         with closing(readonly(restored)) as test:
             if (
-                test.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
-                or test.execute("PRAGMA foreign_key_check").fetchone() is not None
+                business_counts(test) != expected_business
                 or visible_counts(test) != expected
                 or not all(backfilled(test, key) for key in keys)
             ):

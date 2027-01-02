@@ -19,6 +19,7 @@ Limit = Annotated[int, Field(ge=1, le=50)]
 Ident = Annotated[str, Field(min_length=1, max_length=1024)]
 Cursor = Annotated[str, Field(min_length=1, max_length=8192)]
 Keyword = Annotated[str, Field(max_length=256)]
+EpochMs = Annotated[int, Field(ge=0, lt=2**63)]
 ZONE = ZoneInfo("Asia/Shanghai")
 
 
@@ -70,11 +71,28 @@ def register(mcp: FastMCP, path: Path, allowed: set[str]):
 
     @mcp.tool(annotations=READ)
     def archive_status() -> dict[str, Any]:
-        """查询本地归档心跳、事件连接及各账号的会话、回填和可见消息统计。"""
+        """查询本地归档心跳、账号统计和微信跟进汇总。跟进仅供本机模拟。"""
         accounts = []
+        extra = {}
         with connect() as db:
             meta = dict(db.execute("SELECT key, value FROM meta"))
             heartbeat = int(meta["heartbeat"]) if meta.get("heartbeat") else None
+            if (
+                "WeChat" in networks
+                and db.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='followups'"
+                ).fetchone()
+            ):
+                counts = db.execute("""
+                    SELECT (SELECT count(*) FROM people) AS people, count(*) AS pending,
+                           count(*) FILTER (WHERE f.kind='reply') AS reply,
+                           count(*) FILTER (WHERE f.kind='task') AS task,
+                           count(*) FILTER (WHERE f.stage IN ('proposal','review')) AS review,
+                           count(*) FILTER (WHERE r.sync_state IN ('simulated','queued','active')) AS reminded
+                    FROM followups f LEFT JOIN reminder_links r USING(followup_id)
+                    WHERE f.state='pending'
+                """).fetchone()
+                extra["wechat_followups"] = {"mode": "local_simulation", **dict(counts)}
             for account in db.execute("SELECT * FROM accounts ORDER BY network, account_id"):
                 if account["network"] not in networks:
                     continue
@@ -108,6 +126,7 @@ def register(mcp: FastMCP, path: Path, allowed: set[str]):
             "ws": meta.get("ws", "offline"),
             "sync_error": bool(meta.get("last_error")),
             "accounts": accounts,
+            **extra,
         }
 
     @mcp.tool(annotations=READ)
@@ -135,29 +154,75 @@ def register(mcp: FastMCP, path: Path, allowed: set[str]):
             chats.append(item)
         return {"chats": chats, "next_offset": offset + limit if len(rows) > limit else None}
 
-    def messages(account_id, chat_id, query, limit, before):
-        sql = """SELECT ts, id, account_id AS accountID, chat_id AS chatID,
-                        timestamp, sender_id AS senderID, sender_name AS senderName,
-                        is_sender AS isSender, kind AS type, text, attachments, edited_at AS editedTimestamp
-                 FROM messages WHERE account_id=? AND deleted=0"""
-        args = [account_id]
+    def messages(
+        account_id,
+        chat_id,
+        query,
+        limit,
+        before,
+        sender_id=None,
+        person_id=None,
+        tag=None,
+        start_ms=None,
+        end_ms=None,
+    ):
+        # Quote the entire FTS expression. MATCH only narrows the search, instr enforces
+        # the original literal-substring semantics including punctuation and case.
+        indexed = query is not None and len(query) >= 3 and "\0" not in query
+        sql = """SELECT m.ts, m.id, m.account_id AS accountID, m.chat_id AS chatID,
+                        m.timestamp, m.sender_id AS senderID, m.sender_name AS senderName,
+                        m.is_sender AS isSender, m.kind AS type, m.text, m.attachments,
+                        m.edited_at AS editedTimestamp FROM """
+        args = []
+        if indexed:
+            sql += "message_fts CROSS JOIN messages m ON m.msg_pk=message_fts.rowid WHERE message_fts MATCH ? AND "
+            args.append('"' + query.replace('"', '""') + '"')
+        else:
+            sql += "messages m WHERE "
+        sql += "m.account_id=? AND m.deleted=0"
+        args.append(account_id)
         if chat_id is not None:
-            sql += " AND chat_id=?"
+            sql += " AND m.chat_id=?"
             args.append(chat_id)
+        if sender_id is not None:
+            sql += " AND m.sender_id=?"
+            args.append(sender_id)
+        if person_id is not None or tag is not None:
+            # Resolve tags at query time. Never associate outgoing or group messages by nickname.
+            sql += """ AND m.is_sender=0 AND EXISTS (
+                SELECT 1 FROM identities i JOIN accounts a USING(account_id)
+                JOIN chats c ON c.account_id=i.account_id AND c.id=m.chat_id
+                WHERE i.account_id=m.account_id AND i.sender_id=m.sender_id
+                AND a.network='WeChat' AND c.kind='single'"""
+            if person_id is not None:
+                sql += " AND i.person_id=?"
+                args.append(person_id)
+            if tag is not None:
+                sql += """ AND EXISTS (SELECT 1 FROM person_tags p JOIN tags t USING(tag_id)
+                    WHERE p.person_id=i.person_id AND (t.tag_id=? OR t.name=?))"""
+                args.extend([tag, tag])
+            sql += ")"
+        if start_ms is not None:
+            sql += " AND m.ts>=?"
+            args.append(start_ms)
+        if end_ms is not None:
+            sql += " AND m.ts<?"
+            args.append(end_ms)
         if query is not None:
-            sql += " AND instr(lower(text),lower(?))>0"
+            sql += " AND instr(lower(m.text),lower(?))>0"
             args.append(query)
         if before:
-            sql += " AND (ts,id,chat_id)<(?,?,?)"
+            sql += " AND (m.ts,m.id,m.chat_id)<(?,?,?)"
             args.extend(_decode(before))
-        sql += " ORDER BY ts DESC,id DESC,chat_id DESC LIMIT ?"
+        sql += " ORDER BY m.ts DESC,m.id DESC,m.chat_id DESC LIMIT ?"
         with connect(account_id) as db:
             rows = db.execute(sql, [*args, limit + 1]).fetchall()
         results = []
         for row in rows[:limit]:
             item = dict(row)
             item.pop("ts")
-            item["isSender"] = bool(item["isSender"])
+            if item["isSender"] is not None:
+                item["isSender"] = bool(item["isSender"])
             item["attachments"] = json.loads(item["attachments"] or "[]")
             results.append(item)
         return {
@@ -179,8 +244,19 @@ def register(mcp: FastMCP, path: Path, allowed: set[str]):
         chat_id: Ident | None = None,
         limit: Limit = 20,
         before: Cursor | None = None,
+        sender_id: Ident | None = None,
+        person_id: Ident | None = None,
+        tag: Ident | None = None,
+        start_ms: EpochMs | None = None,
+        end_ms: EpochMs | None = None,
     ) -> dict[str, Any]:
-        """在本地归档中按正文子串搜索，支持中文。可限定会话，用 next_before 翻页。"""
+        """搜索归档子串。按会话、发送人或时间筛选。毫秒时间含起点不含终点。
+        person_id 或当前标签 tag（名称或 ID）限定已绑定微信私聊的来信。使用 next_before 翻页。
+        """
+        if start_ms is not None and end_ms is not None and start_ms >= end_ms:
+            raise ValueError("起始时间应早于结束时间")
         if not query.strip():
             raise ValueError("请输入关键词")
-        return messages(account_id, chat_id, query, limit, before)
+        return messages(
+            account_id, chat_id, query, limit, before, sender_id, person_id, tag, start_ms, end_ms
+        )

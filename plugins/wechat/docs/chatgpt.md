@@ -16,7 +16,7 @@ scripts/remote.sh status
 scripts/remote.sh check --exercise
 ```
 
-- `read` 只发布 12 个查询工具。若确实需要写入，使用 `scripts/remote.sh install "$origin" write`。最多发布 17 个工具。读写模式下授权页仍可选只读。确认或取消任务需在 ChatGPT 侧开启逐次批准。发送和预约始终先展示完整预览，用户明确同意后再调用 `confirm_message`。
+- `read` 在启用微信时发布 14 个查询工具。若确实需要写入，使用 `scripts/remote.sh install "$origin" write`。最多发布 19 个工具。禁用微信时两个跟进工具均不发布。读写模式下授权页仍可选只读。确认或取消任务需在 ChatGPT 侧开启逐次批准。发送和预约始终先展示完整预览，用户明确同意后再调用 `confirm_message`。
 - 更换域名、切换读写模式时安装脚本撤销原授权。更改权限后在 ChatGPT 重新注册或重建插件，避免沿用旧客户端的权限范围。修改 networks 或重新登录 Beeper 后需重启远程进程。切换账号前先执行 `scripts/remote.sh revoke-all`。
 - `check` 仅验证服务发现和拒绝未授权请求。`check --exercise` 在本机模拟 OAuth 配对、刷新、MCP 初始化、工具枚举、读取两个服务状态，以及撤销。会替换旧的**未使用配对码**，不要在本人配对过程中运行。此测试不会访问 ChatGPT 或发送消息。
 - service 为 `beeper-personal-remote.service`，配置在 `~/.config/beeper-personal/remote.json`，独立授权库在 `~/.local/state/beeper-personal/oauth.sqlite3`。使用用户级 systemd 和 linger 保持后台运行。脚本不更改 Beeper 登录。

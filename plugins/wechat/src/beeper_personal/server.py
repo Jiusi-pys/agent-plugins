@@ -126,6 +126,10 @@ def build(api, q: Queue, allowed, *, writable=False, transport_security=None):
         return {"events": q.history(job_id, limit, allowed=allowed)}
 
     register(mcp, q.path.with_name("archive.sqlite3"), allowed)
+    if "WeChat" in allowed:
+        from .followup_tools import register_board
+
+        register_board(mcp, q.path.with_name("archive.sqlite3"))
     if not writable:
         return mcp
 

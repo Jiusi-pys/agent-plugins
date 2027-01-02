@@ -18,7 +18,7 @@ The Codex catalog is [`.agents/plugins/marketplace.json`](.agents/plugins/market
 | [epub-editor](plugins/epub-editor/README.md) | Bidirectional TXT, EPUB, MOBI, HTML, Markdown, AZW3, DOCX, RTF, FB2, and ODT conversion; EPUB metadata, word counts, navigation, figure captions, superscript note references, and cover editing |
 | [weread-exporter](plugins/weread-exporter/README.md) | Export personally authorized WeRead books to Markdown with inline illustrations |
 | [book-translator](plugins/book-translator/README.md) | EPUB translation into Chinese and Classical Chinese modernization with live research agents, independent drafts, detailed notes, and full review |
-| [wechat](plugins/wechat/README.md) | Search WeChat conversations and local archives, and manage approved immediate or scheduled messages |
+| [wechat](plugins/wechat/README.md) | Search WeChat archives, review local follow-ups and simulated reminders, and manage approved messages |
 
 Each catalog entry uses a repository-relative `./plugins/<name>` source. Plugins with portable manifests provide a standard root `plugin.json` for Agent Plugins 1.0 clients and a `.codex-plugin/plugin.json` compatibility manifest for the Codex marketplace. Display names and skill paths are kept in sync between the manifests.
 

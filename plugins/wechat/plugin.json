@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "wechat",
-  "version": "0.4.0",
-  "description": "查询微信会话和本地归档，管理即时与预约消息。",
+  "version": "0.7.0",
+  "description": "检索微信归档，查看待回复、待行动与本地模拟提醒，管理即时与预约消息。",
   "author": {
     "name": "Jiusi-pys"
   },
@@ -11,8 +11,8 @@
     "com.openai": {
       "interface": {
         "displayName": "wechat",
-        "shortDescription": "微信消息与本地归档",
-        "longDescription": "通过本机 Beeper 查询微信会话和 SQLite 历史归档。即时发送、预约或改期前展示完整预览，用户明确批准后确认。",
+        "shortDescription": "微信归档与跟进事项",
+        "longDescription": "查询微信会话、历史归档、待回复和待行动。跟进提醒只在本机模拟。即时发送、预约或改期前展示完整预览，用户明确批准后确认。",
         "developerName": "Jiusi-pys",
         "category": "Productivity",
         "defaultPrompt": [

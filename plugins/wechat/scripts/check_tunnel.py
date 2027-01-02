@@ -101,12 +101,16 @@ with tempfile.TemporaryDirectory() as d:
         report = t.status()
         assert report["poll_ok"] and report["initialized"] and report["can_confirm"]
         listing = replies[1]["result"]["tools"]
-        assert len(listing) == report["tools"] == 17
+        names = {tool["name"] for tool in listing}
+        followups = {"list_wechat_followups", "get_wechat_followup"}
+        enabled = "WeChat" in (Path.home() / ".config/beeper-personal/networks").read_text().split()
+        assert (names & followups) == (followups if enabled else set())
+        assert len(listing) == len(names) == report["tools"] == (19 if enabled else 17)
         for reply in replies[2:]:
             assert not reply["result"]["isError"]
             obj = reply["result"]["structuredContent"]
             assert obj.get("queue", obj)["worker_alive"]
-        print("Local simulation passed: official runtime, 17 tools, worker and sync alive.")
+        print(f"Local simulation passed: official runtime, {len(names)} tools, worker and sync alive.")
     finally:
         proc.terminate()
         proc.communicate(timeout=7)

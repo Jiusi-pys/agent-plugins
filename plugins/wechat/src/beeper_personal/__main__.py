@@ -30,17 +30,35 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     archive_jobs = ("archive-backup", "archive-append")
+    read_only_modes = ("sync", *archive_jobs)
     parser.add_argument(
-        "mode", choices=("worker", "http", "stdio", "stdio-write", "sync", "remote", *archive_jobs)
+        "mode",
+        choices=("dashboard", "worker", "http", "stdio", "stdio-write", "remote", *read_only_modes),
     )
     args = parser.parse_args()
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.mode == "dashboard":
+        import uvicorn
+
+        from .dashboard import PORT, create_app
+
+        if "WeChat" not in (CONFIG / "networks").read_text().splitlines():
+            parser.exit(1, "WeChat is not enabled on this host.")
+        return uvicorn.run(
+            create_app(DATA / "archive.sqlite3"),
+            host="127.0.0.1",
+            port=PORT,
+            ws="none",
+            proxy_headers=False,
+            access_log=False,
+            log_level="warning",
+        )
     config = json.loads(secret(HOME / ".beeper/targets/server.json"))
     if config["baseURL"].rstrip("/") != "http://127.0.0.1:23373":
         raise RuntimeError("Expected local server target on 127.0.0.1:23373")
     from .archive_api import ArchiveAPI
 
-    adapter = ArchiveAPI if args.mode in ("sync", *archive_jobs) else Beeper
+    adapter = ArchiveAPI if args.mode in read_only_modes else Beeper
     api = adapter(config["baseURL"], config["auth"]["accessToken"])
     for name in ("httpx", "httpcore", "mcp", "websockets"):
         logging.getLogger(name).setLevel(logging.WARNING)

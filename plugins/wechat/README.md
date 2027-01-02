@@ -1,12 +1,12 @@
 # wechat
 
-通过本机 Beeper 查询微信会话和历史归档，预览并确认即时消息、预约和改期。Ubuntu 后台持续同步最近消息，每周全量读取并生成经恢复验证的 SQLite 备份。ChatGPT 通过 OpenAI 私有隧道接入。
+通过本机 Beeper 查询微信会话和历史归档，预览并确认即时消息、预约和改期。本机微信跟进台按关系标签整理待回复和待行动，只模拟到期提醒。Ubuntu 后台持续同步最近消息，每周全量读取并生成经恢复验证的 SQLite 备份。ChatGPT 通过 OpenAI 私有隧道接入。
 
 本项目借鉴 [wechat-link](https://github.com/zaidiqiu/wechat-link) 的工具命名、无状态 MCP 和发送权限分离。独立实现，直接使用 [Beeper Server 的本地 HTTP API](https://developers.beeper.com/desktop-api/)。不部署 Cloudflare Worker，不自行处理 Matrix 登录或消息解密。微信 Cloud 接入仍依赖 Beeper 的云端微信桥。
 
 ## 在 Codex 和 ChatGPT 使用
 
-仓库提供 OpenAI Agent Plugins 清单及 Codex 兼容清单。通过仓库的 Codex marketplace 安装 **wechat** 后，插件在本机启动 `~/projects/beeper-personal/scripts/run.sh stdio-write`，复用已部署的队列和归档。升级旧版时，将更新后的文件部署到原运行目录并重跑安装脚本，以启用备份定时器。若需只读，可在自建插件副本中把两份 MCP 清单的启动参数都改为 `stdio`。
+仓库提供 OpenAI Agent Plugins 清单及 Codex 兼容清单。通过仓库的 Codex marketplace 安装 **wechat** 后，插件在本机启动 `~/projects/beeper-personal/scripts/run.sh stdio-write`，复用已部署的队列和归档。从旧版升级时，请先按下方「旧库升级」备份和迁移。若需只读，可在自建插件副本中把两份 MCP 清单的启动参数都改为 `stdio`。
 
 ChatGPT 网页端通过 [Secure MCP Tunnel](docs/tunnel.md) 接入同一个后台。在 ChatGPT 的自定义 MCP 配置里选择自己工作区的隧道。已有私人插件的用户可以继续使用原连接。隧道绑定由各自的 OpenAI 工作区管理。GitHub 中的清单提供本机 stdio 入口。
 
@@ -38,7 +38,7 @@ HTTP 客户端可连接 `http://127.0.0.1:8000/mcp`，协议为 Streamable HTTP�
 | `archive_status()` | 查看心跳、WebSocket 连接、账号 ID、回填进度、错误数和可见消息时间范围 |
 | `list_archived_chats(account_id, query, limit, offset)` | 按会话标题查找，翻页使用 next_offset |
 | `get_archived_messages(account_id, chat_id, limit, before)` | 按时间从新到旧查看指定会话，翻页使用 next_before |
-| `search_archived_messages(account_id, query, chat_id, limit, before)` | 按正文的字面子串搜索，支持中文。省略 chat_id 时检索该账号所有本地会话 |
+| `search_archived_messages(account_id, query, chat_id, limit, before)` | 按正文的字面子串搜索，支持中文。可选 sender_id、start_ms、end_ms（含起点，不含终点）。用 person_id 或 tag（如“同学”）筛选当前已绑定微信私聊的历史来信 |
 
 四个工具均只读，直接查询本地库。分页默认 20 条，最多 50 条。无需联网回查聊天内容，原有 `get_messages` 和 `search_messages` 仍访问 Beeper。用户可要求助手“从本地归档搜索上周微信讨论过的会议地点，列出原消息时间和会话名”。涉及时间范围时，以消息时间戳为准，继续翻页直到早于范围起点。
 
@@ -74,6 +74,33 @@ systemctl --user status beeper-personal-sync.service
 ```
 
 首次回填可能持续较久。使用 `.venv/bin/python scripts/verify_backfill.py` 查看是否已抵达所有活跃会话的末页。加 `--wait` 后每 30 秒更新一次 `~/.local/state/beeper-personal/backfill.json`，结束时检查重复键、SQLite 完整性、外键和被删除记录的正文清除情况。报告不含聊天内容。已启动的临时验收进程若因整机重启中断，可重新运行，常驻同步服务不依赖此进程。
+
+## 微信跟进台（0.7）
+
+在部署主机用同一系统用户打开 [微信跟进台](http://127.0.0.1:8765/)。点击「添加联系人」，从已归档的微信私聊中核对账号和对方身份，填写别名，选择主关系标签，再点「绑定联系人」。没有绑定时仍正常归档，跟进清单保持为空。页面仅监听本机回环地址，不要经反向代理对外开放。
+
+- **身份和范围**。按账号与 senderID 绑定，群聊、方向不明的消息和绑定前的旧消息不触发自动跟进。常驻同步服务共用一条 WebSocket 订阅，事件到达后读取完整记录。本人消息仅作为回复或承诺的证据。历史回填和备份不批量创建待办。
+- **标签和规则**。主标签为同学、家人或伴侣。可再选课程小组、共同安排、静默，按人覆盖宽限或单项订阅。提问、资料交付、确认安排、报平安、帮忙办事共用同一套动作。默认同学宽限 120 分钟，家人和伴侣 60 分钟。规则根据中文文本保守判断，含糊答复留待核对。
+- **计时和纠错**。空闲 45 分钟后新开聊天段，90 秒内合并重复请求。同一私聊保留一项待回复，可有多项待行动。已读不结案，答应后仍需完成行动。可手动补记漏报、确认行动、延后、调整时间、忽略误报、完成和重开。同一私聊同类同阶段的待行动可以合并，保留目标时间。也可以按来源来信拆出行动，重新确认时间。每次修改都记录版本，旧计时器自动失效。
+- **仅本地模拟**。到期会核查订阅、静默、撤回、本人回复和连接状态。上海时间 23 点至次日 8 点延后提醒。模拟结果保存在同一归档库中，不调用外部命令、不写 Apple 提醒事项、不触发消息发送。原有发送队列保持独立。
+- **查询**。在 MCP 调用 `archive_status()` 查看 `wechat_followups` 汇总。启用微信时增加两个只读工具 `list_wechat_followups(status,limit,offset)` 和 `get_wechat_followup(followup_id)`。列表可选 pending、reply、task、review、history 或 all。待核对是待回复和待行动中的子集。若客户端还只列出旧工具，可先用汇总和本机页面核对。
+
+### 旧库升级
+
+旧归档库不能直接用新版启动。先保存旧代码和配置，用 SQLite 在线备份完整保存原数据库并试恢复。将版本文件放到原部署目录，保留虚拟环境和用户配置。确认没有手动启动的归档作业，停止归档写入和旧版监听。首次安装没有归档库时只需运行安装脚本。
+
+```bash
+cd ~/projects/beeper-personal
+systemctl --user stop beeper-personal-backup.timer beeper-personal-backup.service beeper-personal-sync.service
+if systemctl --user cat beeper-personal-wechat-listener.service >/dev/null 2>&1; then
+    systemctl --user disable --now beeper-personal-wechat-listener.service
+fi
+.venv/bin/python scripts/migrate_archive.py --offline && bash scripts/install.sh
+```
+
+迁移脚本再次备份归档及已有的旧监听回执，试恢复后才升级。按原字段逐行核对账号、会话、消息、游标和同步元数据，验证唯一键、外键及全文索引。失败时先保持停写，用切换前的完整快照在隔离目录恢复并核验，再配合原版代码回滚。不要直接覆盖运行中的主库或混用旧 WAL。备份目录 `~/.local/state/beeper-personal/backups/` 含私人记录，切勿提交到 Git。
+
+旧监听回执只作审计，原白名单、外部命令不会自动启用。请在跟进台逐人绑定，不要重新启用旧的独立监听服务。升级后核对 `beeper-personal-sync.service`、`beeper-personal-dashboard.service`、`beeper-personal-backup.timer` 状态和模拟提醒汇总。
 
 ## 一次预约
 

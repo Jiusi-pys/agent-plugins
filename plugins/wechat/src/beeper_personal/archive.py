@@ -9,6 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .beeper import BeeperError
+from .migration import initialize
 
 NETWORKS = frozenset({"WeChat", "Telegram"})
 ARCHIVE_ZONE = ZoneInfo("Asia/Shanghai")
@@ -35,29 +36,6 @@ def read_catalog(api, aid, network):
             raise BeeperError("Cyclic chat pagination")
         seen.add(cursor)
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT);
-CREATE TABLE IF NOT EXISTS accounts(
- account_id TEXT PRIMARY KEY, network TEXT NOT NULL, last_scan INTEGER, error TEXT);
-CREATE TABLE IF NOT EXISTS chats(
- account_id TEXT NOT NULL REFERENCES accounts, id TEXT NOT NULL, title TEXT,kind TEXT,
- archived INTEGER DEFAULT 0,last_activity TEXT,active INTEGER DEFAULT 1,
- backfilled INTEGER DEFAULT 0,last_sync INTEGER,error TEXT,
- head TEXT, older TEXT, catchup TEXT, candidate TEXT, last_deep INTEGER DEFAULT 0,
- PRIMARY KEY(account_id,id));
-CREATE INDEX IF NOT EXISTS chat_lookup ON chats(id);
-CREATE TABLE IF NOT EXISTS messages(
- account_id TEXT NOT NULL,chat_id TEXT NOT NULL,id TEXT NOT NULL,ts INTEGER NOT NULL,
- timestamp TEXT NOT NULL,sender_id TEXT,sender_name TEXT,is_sender INTEGER,kind TEXT,
- text TEXT, attachments TEXT NOT NULL DEFAULT '[]',edited_at TEXT,deleted INTEGER DEFAULT 0,
- PRIMARY KEY(account_id,chat_id,id), FOREIGN KEY(account_id,chat_id) REFERENCES chats(account_id,id));
-CREATE INDEX IF NOT EXISTS chat_timeline ON messages(account_id,chat_id,ts DESC,id DESC);
-CREATE INDEX IF NOT EXISTS account_timeline ON messages(account_id,ts DESC,id DESC,chat_id DESC);
-CREATE TABLE IF NOT EXISTS cursors(
- account_id TEXT, chat_id TEXT, mode TEXT, cursor TEXT,
- PRIMARY KEY(account_id,chat_id,mode,cursor)) WITHOUT ROWID;
-"""
-
 
 def normalize(aid, cid, m):
     if m.get("accountID") != aid or m.get("chatID") != cid or not m.get("id"):
@@ -78,7 +56,7 @@ def normalize(aid, cid, m):
             m["timestamp"],
             None,
             None,
-            0,
+            None,
             None,
             None,
             "[]",
@@ -99,7 +77,7 @@ def normalize(aid, cid, m):
         m["timestamp"],
         m.get("senderID"),
         m.get("senderName"),
-        int(bool(m.get("isSender"))),
+        int(m["isSender"]) if isinstance(m.get("isSender"), bool) else None,
         m.get("type"),
         m.get("text"),
         json.dumps(attachments, ensure_ascii=False),
@@ -136,10 +114,15 @@ class Archive:
     def __init__(self, path: Path, clock=time.time):
         self.clock = clock
         self.db = sqlite3.connect(path, timeout=10)
+        self.on_records = None
         self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.executescript(SCHEMA)
+        try:
+            self.db.execute("PRAGMA foreign_keys=ON")
+            initialize(self.db)
+            self.db.execute("PRAGMA journal_mode=WAL")
+        except BaseException:
+            self.db.close()
+            raise
 
     def close(self):
         self.db.close()
@@ -229,7 +212,7 @@ class Archive:
         newest = items[0]["id"] if items else None
         now = self.now()
         with self.db:
-            self.db.executemany(UPSERT, records)
+            self._store_records(key, records, notify=not history)
             if history:
                 self._cursor(key, "history", older)
                 self.db.execute(
@@ -263,19 +246,24 @@ class Archive:
             columns = "older=NULL" if history else "candidate=NULL,catchup=NULL"
             self.db.execute("UPDATE chats SET " + columns + " WHERE account_id=? AND id=?", key)
 
+    def _store_records(self, key, records, *, notify=True):
+        self.db.executemany(UPSERT, records)
+        if notify and records and self.on_records is not None:
+            self.on_records(self.db, key, records)
+
     def upsert(self, key, items, *, since=None):
         records, past_window = recent_records(key, items, since)
         with self.db:
-            self.db.executemany(UPSERT, records)
+            self._store_records(key, records)
         return past_window
 
     def delete(self, key, ids):
         # Remember even not-yet-backfilled deletions. A stale page cannot restore their content.
         with self.db:
-            self.db.executemany(
-                UPSERT,
+            self._store_records(
+                key,
                 [
-                    (*key, mid, 0, "1970-01-01T00:00:00Z", None, None, 0, None, None, "[]", None, 1)
+                    (*key, mid, 0, "1970-01-01T00:00:00Z", None, None, None, None, None, "[]", None, 1)
                     for mid in ids
                     if isinstance(mid, str) and mid
                 ],

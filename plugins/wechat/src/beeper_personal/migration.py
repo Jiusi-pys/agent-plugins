@@ -1,0 +1,195 @@
+"""Transactional archive initialization, explicit offline V1 import and restore checks."""
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from .archive_schema import EXTENSIONS, MESSAGES, SCHEMA, VERSION
+
+BUSINESS_TABLES = (
+    "message_work",
+    "people",
+    "identities",
+    "tags",
+    "person_tags",
+    "event_defs",
+    "actions",
+    "event_actions",
+    "tag_subscriptions",
+    "person_subscriptions",
+    "episodes",
+    "episode_messages",
+    "followups",
+    "followup_messages",
+    "followup_history",
+    "timer_jobs",
+    "business_events",
+    "action_runs",
+    "action_sources",
+    "reminder_links",
+    "legacy_hook_receipts",
+)
+_BASE = {"meta", "accounts", "chats", "cursors", "messages"}
+_COLUMNS = (
+    "account_id",
+    "chat_id",
+    "id",
+    "ts",
+    "timestamp",
+    "sender_id",
+    "sender_name",
+    "is_sender",
+    "kind",
+    "text",
+    "attachments",
+    "edited_at",
+    "deleted",
+)
+_REQUIRED = _BASE.union(
+    BUSINESS_TABLES,
+    {
+        "visible_text",
+        "message_fts",
+        "fts_insert",
+        "fts_update",
+        "fts_delete",
+        "sender_timeline",
+        "resolved_subscriptions",
+        "effective_subscriptions",
+        "eligible_timers",
+        "schedule_new",
+        "schedule_change",
+        "one_pending_reply",
+        "one_primary_tag",
+        "check_episode_source",
+        "check_item_source",
+    },
+)
+
+
+def _schema(db, text):
+    # executescript implicitly commits an existing transaction in sqlite3's legacy transaction mode.
+    statement = ""
+    for line in text.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            db.execute(statement)
+            statement = ""
+    if statement.strip():
+        raise RuntimeError("Incomplete archive schema")
+
+
+def _version(db):
+    return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _empty(db):
+    return (
+        _version(db) == 0
+        and not db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' LIMIT 1"
+        ).fetchone()
+    )
+
+
+def _require_current(db):
+    names = {row[0] for row in db.execute("SELECT name FROM sqlite_schema")}
+    if _version(db) != VERSION or not _REQUIRED.issubset(names):
+        raise RuntimeError("Archive needs explicit offline migration or repair")
+
+
+def _create(db):
+    _schema(db, SCHEMA)
+    db.execute(f"PRAGMA user_version={VERSION}")
+
+
+def initialize(db):
+    """Open a current archive or create a new one. Never rebuild existing user data here."""
+    if _empty(db):
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if _empty(db):  # Another new worker might have initialized it while we waited.
+                _create(db)
+    _require_current(db)
+
+
+def business_counts(db):
+    return {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in BUSINESS_TABLES}
+
+
+def verify(db):
+    """Deep check on a writable connection. FTS5 rank=1 compares the index with its external content."""
+    _require_current(db)
+    if [r[0] for r in db.execute("PRAGMA integrity_check")] != ["ok"] or db.execute(
+        "PRAGMA foreign_key_check"
+    ).fetchone() is not None:
+        raise RuntimeError("Archive integrity or foreign key check failed")
+    db.execute("SAVEPOINT verify_fts")
+    try:
+        db.execute("INSERT INTO message_fts(message_fts,rank) VALUES ('integrity-check',1)")
+    finally:
+        db.execute("RELEASE verify_fts")
+
+
+def _upgrade(db):
+    tables = {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    columns = tuple(row[1] for row in db.execute("PRAGMA table_info(messages)"))
+    if _version(db) not in (0, 1) or tables != _BASE or columns != _COLUMNS:
+        raise RuntimeError("Unexpected archive layout, refusing to rebuild")
+    before = db.execute("SELECT count(*) FROM messages").fetchone()[0]
+    db.execute("ALTER TABLE messages RENAME TO messages_v1")
+    _schema(db, MESSAGES)
+    fields = ",".join(_COLUMNS)
+    db.execute(f"INSERT INTO messages(msg_pk,{fields}) SELECT rowid,{fields} FROM messages_v1")
+    if db.execute("SELECT count(*) FROM messages").fetchone()[0] != before:
+        raise RuntimeError("Archive message count changed during migration")
+    db.execute("DROP TABLE messages_v1")
+    _schema(db, EXTENSIONS)
+    db.execute("INSERT INTO message_fts(message_fts) VALUES ('rebuild')")
+    db.execute(f"PRAGMA user_version={VERSION}")
+
+
+def _receipts(db):
+    # Never replay an old action or turn a historic message into a live notification.
+    db.execute("""
+        INSERT INTO legacy_hook_receipts(account_id,chat_id,message_id,sender_id,message_at,
+                                         triggered_at,result,msg_pk)
+        SELECT r.account_id,r.chat_id,r.message_id,r.sender_id,r.message_at,r.triggered_at,r.result,m.msg_pk
+        FROM legacy.hook_receipts r
+        LEFT JOIN messages m ON m.account_id=r.account_id AND m.chat_id=r.chat_id AND m.id=r.message_id
+        WHERE true
+        ON CONFLICT(account_id,chat_id,message_id) DO UPDATE SET msg_pk=excluded.msg_pk
+        WHERE legacy_hook_receipts.msg_pk IS NULL AND excluded.msg_pk IS NOT NULL
+    """)
+
+
+def migrate(path, legacy_path=None):
+    """Run explicitly while the archive workers are stopped, after making an online SQLite backup."""
+    with closing(sqlite3.connect(path, uri=True, timeout=30)) as db:
+        db.execute("PRAGMA foreign_keys=ON")
+        if legacy_path is not None:
+            source = Path(legacy_path).resolve().as_uri() + "?mode=ro"
+            db.execute("ATTACH DATABASE ? AS legacy", (source,))
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            if _empty(db):
+                _create(db)
+            elif _version(db) != VERSION:
+                _upgrade(db)
+            _require_current(db)
+            if legacy_path is not None:
+                _receipts(db)
+            verify(db)
+            return {
+                "version": VERSION,
+                "messages": db.execute("SELECT count(*) FROM messages").fetchone()[0],
+                "receipts": db.execute("SELECT count(*) FROM legacy_hook_receipts").fetchone()[0],
+                "unlinked": db.execute(
+                    "SELECT count(*) FROM legacy_hook_receipts WHERE msg_pk IS NULL"
+                ).fetchone()[0],
+            }

@@ -26,6 +26,13 @@ async def check(role):
         archive = await session.call_tool("archive_status", {})
         if archive.isError or not archive.structuredContent["worker_alive"]:
             raise RuntimeError("Archive sync unavailable")
+        if "wechat_followups" in archive.structuredContent:
+            assert archive.structuredContent["wechat_followups"]["mode"] == "local_simulation"
+            assert {"list_wechat_followups", "get_wechat_followup"} <= names
+            panel = await session.call_tool("list_wechat_followups", {"limit": 1})
+            if panel.isError or panel.structuredContent["health"]["simulated"] is not True:
+                raise RuntimeError("Local follow-up simulation unavailable")
+            print(role, "simulated follow-ups OK, pending", panel.structuredContent["total"])
         print(role, len(names), "tools; worker and sync alive")
         if role == "read":
             for account in info.structuredContent["accounts"]:
