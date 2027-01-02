@@ -72,8 +72,12 @@ def _choices(payload, facts):
             continue
         event = EVENTS.get(f["kind"])
         if not event:
+            if f["kind"] == "other" and f["phase"] == "requested":
+                intents.add("followup")
             continue
         intents.add("reply")
+        if f["kind"] == "meeting" and not _UNCERTAIN.search(text):
+            intents.add("followup")
         routes.add((event, "reply.open", "open_reply"))
         if f["kind"] in ("material", "errand", "check_in") and f["phase"] == "requested":
             intents.add("followup")

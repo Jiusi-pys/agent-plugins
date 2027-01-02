@@ -113,6 +113,9 @@ def _history_reason(db, pk, direction):
 
 def _window(db, msg_pk):
     """One selection rule for the inference payload and its audit metadata."""
+    from . import social_buffer
+
+    source = social_buffer.role_input(db, msg_pk)
     rows = db.execute(_CONTEXT, (EPISODE_GAP, msg_pk))
     messages, historical, excluded = [], [], []
     cutoff = None
@@ -123,6 +126,15 @@ def _window(db, msg_pk):
         if len(messages) >= 20:
             excluded.append({"msg_pk": pk, "ts": ts, "reason": "已达到 20 条上下文上限"})
             break
+        if source and source["role"] == "leader":
+            ref = social_buffer.role_input(db, pk)
+            if (
+                not ref
+                or ref["role"] != "leader"
+                or not source["grant_id"]
+                or ref["grant_id"] != source["grant_id"]
+            ):
+                reason = "不在同一份领导分析授权内"
         if archived and not reason:
             if cutoff is None:
                 cutoff = _history_cutoff(db)
@@ -176,6 +188,8 @@ def _clock(message):
         text,
     ):
         return None
+    # Report names contain calendar characters without specifying a date.
+    text = re.sub(r"(?<![0-9一二三四五六七八九十])(?:周报|日报|月报)", "报告", text)
     # The shared parser expects either a day period or a 24-hour clock.
     text = re.sub(
         r"(明晚|今晚|晚上|下午)(?=(?:1[3-9]|2[0-3])[:点时])",

@@ -133,18 +133,18 @@ def social_decisions(
     day: str | None = None,
 ) -> dict:
     """本人询问时按共治记录编号或最近来信查识别、动作、Hook、上报和关联事项。没有原文。
-    digest=true 只查脱敏日报，日期 day 可选（北京时间 YYYY-MM-DD）。不发送日报，不代替本人反馈。"""
+    digest=true 只查脱敏日报与晚间计划候选状态，日期 day 可选（北京时间 YYYY-MM-DD）。不发送日报，不代替本人反馈。"""
     from beeper_personal.followup_store import connect, positive
     from beeper_personal.social_lifecycle import overview as lifecycle
     from beeper_personal.social_triage import overview
 
     with connect(LOCAL / "archive.sqlite3") as db:
         if digest:
-            from beeper_personal import social_digest
+            from beeper_personal import social_view
 
             if msg_pk is not None:
                 raise ValueError("日报不能和消息编号合用")
-            return {"digest": social_digest.overview(db, day=day)}
+            return {"digest": social_view.digest(db, day=day)}
         if day is not None:
             raise ValueError("仅日报支持指定日期")
         result = overview(

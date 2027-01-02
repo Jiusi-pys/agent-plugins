@@ -74,8 +74,25 @@ def ensure(db, now_ms):
                 INSERT INTO meta(key,value) VALUES('db_roster_dirty','1')
                     ON CONFLICT(key) DO UPDATE SET value='1';
                 END""")
+    # A tag change can affect the cadence without changing a chat's owner.
+    for verb, refs in (
+        ("INSERT", "NEW.person_id"),
+        ("DELETE", "OLD.person_id"),
+        ("UPDATE", "OLD.person_id,NEW.person_id"),
+    ):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS refresh_db_role_{verb}
+            AFTER {verb} ON person_tags BEGIN
+            UPDATE social_db_schedule SET dirty=1 WHERE person_id IN ({refs});
+            END""")
+    if has(db, "social_role_grants"):
+        for verb, ref in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS refresh_db_role_grant_{verb}
+                AFTER {verb} ON social_role_grants BEGIN
+                UPDATE social_db_schedule SET dirty=1 WHERE person_id=(
+                    SELECT person_id FROM social_grants WHERE id={ref}.grant_id);
+                END""")
     # Lifecycle state may change after the new-message check, e.g. following a Mac receipt.
-    for table in ("social_windows", "social_events", "followups", "social_effects"):
+    for table in ("social_windows", "social_events", "followups", "social_effects", "social_grants"):
         for verb, ref in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
             db.execute(f"""CREATE TRIGGER IF NOT EXISTS refresh_db_queue_{table}_{verb}
                 AFTER {verb} ON {table} BEGIN
@@ -85,8 +102,11 @@ def ensure(db, now_ms):
         WHEN OLD.state IN ('queued','running') AND NEW.state NOT IN ('queued','running')
         BEGIN UPDATE social_db_schedule SET dirty=1 WHERE person_id=OLD.person_id; END""")
     db.execute("INSERT OR IGNORE INTO meta VALUES('db_queue_since',?)", (str(now_ms),))
-    if first:
-        _roster(db, now_ms)
+    # Re-evaluate existing slots once at role installation, without consuming
+    # notifications or manufacturing new checks for previously active chats.
+    roles = social_buffer.role_enabled(db)
+    if first or roles:
+        _roster(db, now_ms, refresh=roles)
 
 
 def _binding(db, key):
@@ -102,7 +122,9 @@ def _binding(db, key):
         """,
         key,
     ).fetchone()
-    return tuple(row) if row and social_buffer.mode(db, row[0]) in ("close", "review") else None
+    if row and social_buffer.mode(db, row[0]) in ("close", "review", "family", "important", "leader"):
+        return tuple(row)
+    return None
 
 
 def _register(db, key, binding):
@@ -128,14 +150,15 @@ def _register(db, key, binding):
     return True
 
 
-def _roster(db, now):
+def _roster(db, now, *, refresh=False):
     scopes = targets(db)
     previous = set(map(tuple, db.execute("SELECT account_id,chat_id FROM social_db_schedule")))
     for key in previous - scopes.keys():
         _register(db, key, None)
     for key in scopes:
         binding = _binding(db, key)
-        if _register(db, key, binding) and binding:
+        changed = _register(db, key, binding)
+        if binding and (changed or refresh):
             _schedule(db, key, binding, now)
     db.execute("DELETE FROM meta WHERE key='db_roster_dirty'")
 
@@ -158,10 +181,16 @@ def wake(db, account_id, chat_id, now_ms):
     return True
 
 
+def _periodic(db, key, person, now):
+    # The label alone does not authorize high-frequency processing.
+    return not social_buffer.role_enabled(db) or social_buffer.leader_enabled(db, person, *key, now)
+
+
 def _policy(db, key, binding, now):
     """Inspect indexed work for this one bound conversation, not the global archive."""
     person, bound = binding
     scope = (*key, person, bound)
+    periodic = _periodic(db, key, person, now)
     urgent = deadline = None
     if db.execute(
         """SELECT 1 FROM social_effects e JOIN social_inputs i ON e.source_pk=i.msg_pk
@@ -190,12 +219,15 @@ def _policy(db, key, binding, now):
             ).fetchone()
         ):
             urgent = urgent or "待勾选回复提醒"
-    if db.execute(
-        """SELECT 1 FROM social_inputs WHERE account_id=? AND chat_id=?
+    if (
+        periodic
+        and db.execute(
+            """SELECT 1 FROM social_inputs WHERE account_id=? AND chat_id=?
           AND person_id=? AND bound_ms=? AND valid=1 AND state IN ('queued','running')
           LIMIT 1""",
-        scope,
-    ).fetchone():
+            scope,
+        ).fetchone()
+    ):
         urgent = urgent or "等待分析结果"
     waiting = False
     for phase, due, last in db.execute(
@@ -225,6 +257,10 @@ def _policy(db, key, binding, now):
         return 0, urgent, deadline
     if deadline and deadline <= now + MINUTE:
         return 0, "约定临近", deadline
+    if not periodic:
+        # Activity or a loose event alone must not restart periodic checks.
+        # A specific future deadline retains a one-shot alarm in the sleep slot.
+        return 4, "等待约定" if deadline else "仅在新消息或计时到达时检查", deadline
     if waiting:
         return 1, "未结事件", deadline
     last = db.execute(
@@ -250,7 +286,11 @@ def _schedule(db, key, binding, now, *, checked=False):
             WHERE account_id=? AND chat_id=?""",
             key,
         ).fetchone()
-        if existing[0] is not None:
+        # Cancel obsolete periodic work on a downgrade. Keep a P0 wake,
+        # including an in-flight buffered input requiring a policy check.
+        if existing[0] is not None and (
+            existing[1] == 0 or p != 4 or not social_buffer.role_enabled(db)
+        ):
             db.execute("UPDATE social_db_schedule SET dirty=0 WHERE account_id=? AND chat_id=?", key)
             return
         if p == existing[1]:
@@ -262,7 +302,7 @@ def _schedule(db, key, binding, now, *, checked=False):
     )
 
 
-def _admit(db, key, owner, since):
+def _admit(db, key, owner, since, now):
     """The per-message claim is authoritative across equal timestamps and late arrivals."""
     person, bound = owner
     if not social_buffer.enabled(db):
@@ -304,7 +344,7 @@ def _admit(db, key, owner, since):
         # audit proves prior processing, independently of arrival order.
         if audited or (ts, pk) == frontier:
             state = "done"
-        elif frozen != "close" or progress["mode"] != "close":
+        elif frozen != "close" or not social_buffer.can_analyze(db, pk, now):
             state = "local"
         else:
             state = "queued"
@@ -321,7 +361,7 @@ def _check(db, row, now, since):
     if owner != (person, bound):
         _register(db, key, owner)
         return
-    queued = _admit(db, key, owner, since)
+    queued = _admit(db, key, owner, since, now)
     _schedule(db, key, owner, now, checked=True)
     wait = max(0, now - queued_ms)
     db.execute(
@@ -475,12 +515,12 @@ def summary(db, person_id, private, now, stats):
     result["avg_duration_ms"] = round(total_duration / max(1, result["checks_hour"]))
     if private or person_id is not None:
         sql = """SELECT alias,person_id,priority,reason,last_checked_ms,next_poll_ms,deadline_ms,
-            queued_ms,last_wait_ms FROM social_db_schedule JOIN people USING(person_id)"""
+            queued_ms,last_wait_ms,account_id,chat_id FROM social_db_schedule JOIN people USING(person_id)"""
         params = ()
         if person_id is not None:
             sql += " WHERE person_id=?"
             params = (person_id,)
-        for alias, person, p, reason, last, due, deadline, queued, wait in db.execute(
+        for alias, person, p, reason, last, due, deadline, queued, wait, account, chat in db.execute(
             sql + " ORDER BY priority,next_poll_ms,alias", params
         ):
             elapsed = max(0, now - (queued or now))
@@ -504,6 +544,10 @@ def summary(db, person_id, private, now, stats):
                 "mode": progress.get("mode"),
                 "analysis_state": progress.get("analysis_state"),
             }
+            if row["mode"] == "leader":
+                row["leader_allowed"] = bool(
+                    social_buffer.leader_enabled(db, person, account, chat, now)
+                )
             if private:
                 result["rows"].append(dict(row, alias=alias, person_id=person))
             if person_id and result["personal"] is None:

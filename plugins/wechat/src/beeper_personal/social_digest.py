@@ -11,6 +11,7 @@ import logging
 import re
 import sqlite3
 import subprocess
+import threading
 import time
 from collections import Counter
 from contextlib import closing
@@ -139,7 +140,8 @@ def _snapshot(db, start, end):
     people = {key[0] for key in latest}
     totals["contacts"] = len(people)
     totals["replied"] = len(answered)
-    close = sum(social_buffer.mode(db, person) == "close" for person in people)
+    roles = Counter(social_buffer.mode(db, person) for person in people)
+    close = roles["close"] + roles["important"] + roles["family"]
     topics = Counter()
     statuses, windows, events = {}, {}, {}
     for row in db.execute(
@@ -255,11 +257,20 @@ def _snapshot(db, start, end):
             if f["source"] in items:
                 items[f["source"]].update(status=_feedback_status(f), due_ms=f["due_ms"])
 
+    if _installed(db, "social_evening_plans"):
+        for plan in db.execute(
+            """SELECT person_id,account_id,chat_id,bound_ms
+             FROM social_evening_plans WHERE state='reminded' AND updated_ms BETWEEN ? AND ?""",
+            (start, end),
+        ):
+            if _scope(plan) in peers:
+                totals["apple_created"] += 1
     ordered = sorted(items.values(), key=lambda i: (i["last_ms"], i["source"]), reverse=True)
     totals["pending"] = len(ordered)
     return {
         "counts": totals,
         "close": close,
+        "leaders": roles["leader"],
         "topics": dict(topics),
         "items": [dict(i, number=n) for n, i in enumerate(ordered, 1)],
     }
@@ -336,9 +347,12 @@ def _report(day, payload):
     ]
     if totals["contacts"]:
         close = payload.get("close", 0)
+        leaders = payload.get("leaders", 0)
         lines.append(
-            f"家人、伴侣或特别好友 {close} 人，同学或一般朋友 {totals['contacts'] - close} 人。"
+            f"家人、伴侣或重要朋友 {close} 人，同学或一般朋友 {totals['contacts'] - close - leaders} 人，领导 {leaders} 人。"
         )
+    if "evening" in payload:
+        lines.append(f"本地计划候选 {payload['evening']} 项，增量核对中。请在控制页逐项选择并确认时间。")
     if topics := payload.get("topics"):
         lines.append(
             "已识别的交流主题 · " + "、".join(f"{label} {count} 件" for label, count in topics.items())
@@ -355,7 +369,8 @@ def _report(day, payload):
             lines.append("其余编号请查看 /digest。")
         lines.append(INSTRUCTIONS)
     else:
-        lines.append("截至晚报生成时没有待跟进事项。")
+        if not payload.get("evening"):
+            lines.append("截至晚报生成时没有待跟进事项。")
     return {"report_id": "digest:" + day, "text": "\n".join(lines)}
 
 
@@ -381,6 +396,12 @@ def _prepare(db, now, settings):
         mode = settings["mode"]
         state = "sending" if mode == "telegram" else "local"
         payload = _snapshot(db, _start(today), now)
+        if social_buffer.role_enabled(db) and _installed(db, "social_evening_plans"):
+            from . import social_evening
+
+            payload["evening"] = sum(
+                p["state"] == "open" for p in social_evening.overview(db, day, now_ms=now)["plans"]
+            )
         changed = db.execute(
             """INSERT INTO social_digest_reports(day,generated_ms,mode,state,payload,attempted_ms)
              VALUES(?,?,?,?,?,?) ON CONFLICT(day) DO UPDATE SET state=excluded.state,
@@ -603,10 +624,26 @@ def run_due(db, data, *, clock=milliseconds, send=None, read=None):
 
 
 def serve(data, config):
-    with connect(data / "archive.sqlite3", write=True) as db:
-        while "WeChat" in (config / "networks").read_text().splitlines():
-            try:
-                run_due(db, data)
-            except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
-                LOG.warning("Social digest check unavailable. See the local digest status.")
-            time.sleep(30)
+    from . import social_evening
+
+    stop = threading.Event()
+    try:
+        with connect(data / "archive.sqlite3", write=True) as db:
+            started = False
+            while "WeChat" in (config / "networks").read_text().splitlines():
+                try:
+                    if not started and social_buffer.role_enabled(db):
+                        for actions in (False, True):
+                            threading.Thread(
+                                target=social_evening.worker,
+                                args=(data, config, stop),
+                                kwargs={"actions": actions},
+                                daemon=True,
+                            ).start()
+                        started = True
+                    run_due(db, data)
+                except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
+                    LOG.warning("Social digest check unavailable. See the local digest status.")
+                time.sleep(30)
+    finally:
+        stop.set()

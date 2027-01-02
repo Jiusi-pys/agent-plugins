@@ -1,6 +1,6 @@
 {
   "name": "wechat",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "description": "查询微信归档，管理联系人、标签与跟进事项，预览并确认消息。",
   "author": {
     "name": "Jiusi-pys"
@@ -11,7 +11,7 @@
   "interface": {
     "displayName": "wechat",
     "shortDescription": "微信关系与事项管理",
-    "longDescription": "查询微信会话和本地归档，管理联系人、标签和跟进。查看数据库调度队列和社交晚报。关系平级多选，同学和一般朋友按授权提醒查看，家人、伴侣和特别好友逐条分析。仅家人和伴侣可按订阅建立本地计划。人工修改需预览确认。消息发送和改期须另行预览并获得批准。",
+    "longDescription": "查询微信会话和本地归档，管理联系人、标签和跟进。查看数据库调度队列和社交晚报。关系平级多选，同学和一般朋友按授权延时提醒，家人、伴侣和特别好友即时提醒、晚间逐项选计划。本人标记并单独授权的领导私聊才会逐条分析交办。人工修改需预览确认。消息发送和改期须另行预览并获得批准。",
     "developerName": "Jiusi-pys",
     "category": "Productivity",
     "defaultPrompt": [

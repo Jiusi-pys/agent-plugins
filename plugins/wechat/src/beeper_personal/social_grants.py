@@ -10,9 +10,11 @@ import re
 import secrets
 from datetime import datetime
 
+from . import social_buffer
 from .followup_rules import ZONE, resolve_intake, validate_tags
 
 CAPABILITIES = ("reply.create", "reply.complete", "game.create")
+ALL_CAPABILITIES = (*CAPABILITIES, "leader.create")
 SCOPE = ("person_id", "account_id", "chat_id")
 PREVIEW_MS = 600_000
 POLICY_VERSION = 1
@@ -96,6 +98,16 @@ def _targets(db, scope=None):
             continue
         if muted or resolve_intake(set(tags)) == "excluded":
             continue
+        if social_buffer.role_enabled(db):
+            role = social_buffer.classify(set(tags))
+            row.update(
+                role=role,
+                effective_wait_minutes=None
+                if role == "leader"
+                else 0
+                if role in ("family", "important")
+                else 5,
+            )
         yield row
 
 
@@ -171,7 +183,7 @@ def _proposal(db, payload, now_ms, binding):
     if not target or target["bound_ms"] > now_ms:
         raise ValueError("请核对私聊绑定、关系、排除与静默设置")
     caps = payload.get("capabilities")
-    if not isinstance(caps, list) or not caps or not all(c in CAPABILITIES for c in caps):
+    if not isinstance(caps, list) or not caps or not all(c in ALL_CAPABILITIES for c in caps):
         raise ValueError("请至少选择一项可用的提醒动作")
     expires = payload.get("expires_ms")
     if type(expires) is not int or not now_ms < expires <= now_ms + MAX_DAYS * 86_400_000:
@@ -179,10 +191,17 @@ def _proposal(db, payload, now_ms, binding):
     wait = payload.get("wait_minutes", 5)
     cap = payload.get("daily_cap", 8)
     night = payload.get("allow_night", False)
-    from . import social_buffer
-
+    if social_buffer.role_enabled(db):
+        if (target["role"] == "leader" and set(caps) != {"leader.create"}) or (
+            target["role"] != "leader" and not set(caps) <= {"reply.create", "reply.complete"}
+        ):
+            raise ValueError("领导仅支持专项分析与建项授权，其他关系仅支持回复查看及勾选")
+        if apple and (night is not False or type(cap) is not int or cap > 8):
+            raise ValueError("角色策略须保留夜间静默和每天最多 8 次的上限")
+    elif "leader.create" in caps:
+        raise ValueError("请先启用角色策略")
     if social_buffer.enabled(db) and wait != 5:
-        raise ValueError("数据库调度模式统一使用最后一条来信后 5 分钟")
+        raise ValueError("普通联系人后备等待时间固定为 5 分钟")
     if type(wait) is not int or not 1 <= wait <= 10080:
         raise ValueError("等待时间为 1 至 10080 分钟")
     if type(cap) is not int or not 1 <= cap <= 100 or type(night) is not bool:
@@ -193,7 +212,7 @@ def _proposal(db, payload, now_ms, binding):
     ).fetchone()
     return {
         **target,
-        "capabilities": [c for c in CAPABILITIES if c in caps],
+        "capabilities": [c for c in ALL_CAPABILITIES if c in caps],
         "wait_minutes": wait,
         "daily_cap": cap,
         "allow_night": night,
@@ -261,6 +280,8 @@ def approve(db, token, now_ms, *, binding=None):
     ).lastrowid
     if proposal["execution"] == "apple":
         db.execute("INSERT INTO social_apple_grants(grant_id,binding) VALUES (?,?)", (grant_id, binding))
+    if social_buffer.role_enabled(db):
+        db.execute("INSERT INTO social_role_grants VALUES(?,?,?)", (grant_id, proposal["role"], now_ms))
     return {**proposal, "id": grant_id, "approved_ms": now_ms}
 
 
@@ -314,6 +335,28 @@ def _summary(db, row, target, now_ms):
         state = "blocked"
     else:
         state = "active"
+    if social_buffer.role_enabled(db):
+        role = social_buffer.role(db, item["person_id"])
+        signed = db.execute(
+            "SELECT role FROM social_role_grants WHERE grant_id=?", (item["id"],)
+        ).fetchone()
+        matches = bool(signed and signed[0] == role)
+        if role == "leader":
+            allowed = {"leader.create"} if matches else set()
+        else:
+            allowed = {"reply.create", "reply.complete"}
+        caps = [c for c in item["capabilities"] if c in allowed]
+        if not caps and state == "active":
+            state = "blocked"
+        item.update(
+            role=role,
+            effective_capabilities=caps if state == "active" else [],
+            effective_wait_minutes=None
+            if role == "leader"
+            else 0
+            if matches and role in ("family", "important")
+            else 5,
+        )
     return {
         **item,
         "state": state,
@@ -324,7 +367,11 @@ def _summary(db, row, target, now_ms):
 
 def resolve(db, person_id, account_id, chat_id, trigger_ms, now_ms, capability):
     """Recheck eligibility at source and dispatch. The caller compares original id and debits quota."""
-    if capability not in CAPABILITIES or type(trigger_ms) is not int or not 0 <= trigger_ms <= now_ms:
+    if (
+        capability not in ALL_CAPABILITIES
+        or type(trigger_ms) is not int
+        or not 0 <= trigger_ms <= now_ms
+    ):
         return None
     scope = (person_id, account_id, chat_id)
     row = db.execute(
@@ -333,7 +380,9 @@ def resolve(db, person_id, account_id, chat_id, trigger_ms, now_ms, capability):
     if not row or trigger_ms < row["approved_ms"] or now_ms >= row["expires_ms"]:
         return None
     grant = _summary(db, row, next(_targets(db, scope), None), now_ms)
-    if grant["state"] != "active" or capability not in grant["capabilities"]:
+    if grant["state"] != "active" or capability not in grant.get(
+        "effective_capabilities", grant["capabilities"]
+    ):
         return None
     if quiet(grant, trigger_ms, capability) or quiet(grant, now_ms, capability):
         return None

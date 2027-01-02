@@ -279,7 +279,7 @@ CREATE TABLE reminder_links(
 );
 -- 6. 可删去的示例模板。无真实联系人、无发送权限，处理器名称只供设计参考。
 INSERT INTO tags(tag_id,name,muted) VALUES
-  ('friend','一般朋友',0),('close_friend','特别好友',0),('classmate','同学',0),('family','家人',0),('partner','伴侣',0),
+  ('leader','领导',0),('friend','一般朋友',0),('close_friend','特别好友',0),('classmate','同学',0),('family','家人',0),('partner','伴侣',0),
   ('merchant','商家',0),('stranger','陌生人',0),
   ('course_team','课程小组',0),('shared_plans','共同安排',0),('silent','静默',1);
 INSERT INTO event_defs(event_id,matcher,default_wait_ms) VALUES

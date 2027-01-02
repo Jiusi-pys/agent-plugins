@@ -40,6 +40,8 @@ def files():
         "social_buffer.py",
         "social_transport.py",
         "social_digest.py",
+        "social_evening.py",
+        "social_leader.py",
         "sync.py",
         "archive.py",
         "wechat_listener.py",

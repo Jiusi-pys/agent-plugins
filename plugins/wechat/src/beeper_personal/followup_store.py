@@ -55,6 +55,44 @@ INBOX_POLICY = {
         "excluded": {"analyze": False, "may_report": False, "auto_create": []},
     },
 }
+
+
+def inbox_policy(db):
+    from . import social_buffer
+
+    if not social_buffer.role_enabled(db):
+        return INBOX_POLICY
+    return {
+        **INBOX_POLICY,
+        "modes": {
+            key: {
+                **value,
+                "auto_create": [],
+                "analyze": "by_analysis_policy" if key != "excluded" else False,
+                "may_report": "authorized_leader" if key != "excluded" else False,
+            }
+            for key, value in INBOX_POLICY["modes"].items()
+        },
+        "analysis_policy": {
+            "review": ["friend", "classmate"],
+            "family": ["family", "partner"],
+            "important": ["close_friend"],
+            "leader": ["leader"],
+            "filter": ["merchant"],
+            "archive": ["stranger"],
+            "immediate_review": ["family", "partner", "close_friend"],
+            "daily_plan_selection": ["family", "partner", "close_friend"],
+            "per_message_requires": "leader.create",
+            "review_wait_minutes": 5,
+            "review_wait_from": "last_inbound",
+            "existing_item": "keep_original",
+            "automatic_local_plans": False,
+            "automatic_send": False,
+            "manual_analysis": "on_request_only",
+        },
+    }
+
+
 FILTERS = {
     "pending": "f.state='pending'",
     "reply": "f.state='pending' AND f.kind='reply'",
@@ -231,6 +269,7 @@ def relationships(db):
 
     return {
         "buffer_enabled": social_buffer.enabled(db),
+        "role_enabled": social_buffer.role_enabled(db),
         "people": [_person(db, row) for row in db.execute("SELECT * FROM people ORDER BY rowid")],
         "candidates": candidates,
         "tags": [

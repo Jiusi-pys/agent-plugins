@@ -66,7 +66,7 @@ nav button[aria-pressed=true] span{background:var(--tint)}
 .entry svg{color:#79928a}
 .avatar{flex:none;display:grid;place-items:center;font-size:17px;width:39px;height:39px;border-radius:13px;background:#e9f0ee;color:#47665f;font-weight:600}
 .badge{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;font-size:12px;font-weight:500;line-height:1.55;border-radius:6px;white-space:nowrap;background:#edf2ef;color:#556d66}
-.friend{background:#e0f5f3;color:#116960}.close_friend{background:#f1ebff;color:#714aad}
+.leader{background:#fff1d9;color:#91500e}.friend{background:#e0f5f3;color:#116960}.close_friend{background:#f1ebff;color:#714aad}
 .classmate{background:#e8f1ff;color:#266293}.partner{background:#f6ebf5;color:#854e7c}
 .merchant{background:var(--hot);color:var(--amber)}.stranger{background:#eef2f0;color:#51665f}
 .family,.on{background:var(--tint);color:var(--green)}.warn{background:var(--hot);color:var(--amber)}
@@ -282,6 +282,7 @@ const span=(cls,...text)=>node('span',cls,...text);
 const note=text=>node('small','',text);
 const paths={
   plus:'M12 4v16M4 12h16', check:'M4 12l5 5L20 6', next:'m9 5 7 7-7 7',
+  leader:'M3 21V9h18v12ZM8 9V4h8v5M3 14h18M10 14v2h4v-2',
   friend:'M14 21v-2a6 6 0 0 0-12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 4a4 4 0 0 1 0 7m1 3q5 1 5 7',
   close_friend:'M12 2 15 8.5 22 9.5 17 14.5 18 22 12 18.5 6 22 7 14.5 2 9.5 9 8.5Z',
   classmate:'M2 9 12 4 22 9 12 14ZM6 11v6q6 5 12 0v-6M22 9v7',
@@ -300,7 +301,7 @@ function icon(id,size=16){
   return s;
 }
 $('bind').prepend(icon('plus'));
-const relationIds=new Set(['classmate','friend','close_friend','family','partner','merchant','stranger']);
+const relationIds=new Set(['classmate','friend','close_friend','leader','family','partner','merchant','stranger']);
 const mobile=matchMedia('(max-width:855px)');
 let catalogue, accounts=[], bound=[], unbound=[], current=null, mode='bound';
 let busy=false, dirty=false, initial='', toastTimer, leave;
@@ -311,6 +312,11 @@ function intakeMode(tags){
   if(!validTags(tags)) return null;
   if(tags.some(id=>tag(id)?.excludes_triage || tag(id)?.relation_mode==='excluded')) return 'excluded';
   return tags.some(id=>tag(id)?.relation_mode==='planning')?'planning':'notify_only';
+}
+function rolePolicy(tags){
+  if(tags.includes('leader'))return ['领导 · 须单独授权','仅标记领导不能启用 AI。本人另行授权后，逐条分析新消息。明确安排按规则建提醒，时间不明确则提醒本人核对。不另建查看提醒。'];
+  if(tags.some(id=>['family','partner','close_friend'].includes(id)))return ['晚间汇总','家人、伴侣和特别好友（重要朋友）不逐条调用 AI。匹配即时授权后，首条来信即建一项查看提醒，回复后勾选。晚间汇总计划，由本人逐项选择。'];
+  return ['只提醒查看','同学和一般朋友不逐条分析，也不进入晚间计划分析。按授权在最后一条有效来信 5 分钟后复核，仍未回复时仅提醒一次。'];
 }
 const isMuted=tags=>tags.some(id=>Boolean(tag(id)?.muted));
 const muted=p=>p.muted || isMuted(p.tags);
@@ -388,6 +394,7 @@ function drawList(preferred){
     const heading=span('row',node('strong','trim',p.alias || '未命名私聊'));
     if(p.person_id && !validTags(p.tags)) heading.append(span('badge warn','待核对'));
     else if(p.intake_mode==='excluded') heading.append(span('badge warn','不分析'));
+    else if(catalogue.role_enabled && p.person_id) heading.append(span('badge',muted(p)?'静默':rolePolicy(p.tags)[0]));
     else if(catalogue.buffer_enabled && p.person_id) heading.append(span('badge',muted(p)?'静默':p.intake_mode==='planning'||p.tags.includes('close_friend')?'逐条分析':'只提醒查看'));
     else if(p.intake_mode==='notify_only') heading.append(span('badge',muted(p)?'仅分析':'按需通知'));
     else if(muted(p)) heading.append(span('badge warn','静默'));
@@ -537,18 +544,20 @@ function preview(){
   const silent=muted(form);
   const conflict=conflicts(form.tags);
   $('conflict').hidden=!conflict;
-  const intake=intakeMode(form.tags), excluded=intake==='excluded', planning=intake==='planning';
+  const intake=intakeMode(form.tags), excluded=intake==='excluded', planning=intake==='planning'&&!catalogue.role_enabled;
   const buffered=catalogue.buffer_enabled, close=planning || form.tags.includes('close_friend');
-  const policy=!intake?conflict?'标签冲突':'待选关系':excluded?'不分析、不上报':buffered?close?'逐条分析':'只提醒查看':
+  const policy=!intake?conflict?'标签冲突':'待选关系':excluded?'不分析、不上报':catalogue.role_enabled?rolePolicy(form.tags)[0]:buffered?close?'逐条分析':'只提醒查看':
     planning?'按订阅自动跟进':silent?'仅分析':'按需通知';
   const explanation=!intake?'选择有效的关系组合后可预览生效范围。':
     excluded?(buffered?(form.tags.includes('merchant')?'商家消息不进入社交缓冲区。':'陌生人消息仅归档。'):'')+'不自动跟进，仍可手动补记。':
+    catalogue.role_enabled?rolePolicy(form.tags)[1]+' 保存标签不会授予 Apple 权限。':
     (buffered?(close?'新消息逐条交给 AI 分析。':'同学和一般朋友不调用 AI。')+'最后一条有效来信后 5 分钟未回复，提醒查看一次。已有未完成提醒时不重复创建。真实写入需私聊授权，本地订阅宽限不改变这 5 分钟。':'')+
     (planning?'家人或伴侣可按订阅建立本地计划。':'不自动建立本地计划。个人订阅不会扩大自动跟进范围。');
   $('intake').replaceChildren(span('badge '+(planning?'on':excluded?'warn':''),policy),note(explanation));
   const muteTag=isMuted(form.tags);
   $('muteNote').textContent=excluded?'静默不会改变排除范围。':
     !intake||silent?(muteTag?'静默标签生效。':'')+'静默时暂停上报、模拟提醒和自动 Apple 操作。':
+    catalogue.role_enabled?'真实提醒以「事件与授权」中的有效个人规则为准。':
     buffered&&!close?'仅在需要时提醒查看，不做即时 AI 分析。':'重要来信可按需上报给本人。';
   const rows=$('rules').children;
   let count=0;
@@ -569,7 +578,7 @@ function preview(){
   $('state').className='badge '+(dirty || silent || excluded?'warn':current.person_id && planning && count?'on':'');
   $('summary').className='badge '+(planning?'on':'');
   $('summary').textContent=!intake?policy:(dirty || !current.person_id?'预览 · ':'')+count+' 项'+(planning?'订阅':'配置 · 不生效');
-  $('ruleNote').textContent=planning?'同一事件合并一次，宽限取命中标签中已设置的最短时间。个人事件设置和个人宽限优先。':
+  $('ruleNote').textContent=catalogue.role_enabled?'原本地订阅仅保留配置，不自动建计划。调整宽限不会改变 Apple 提醒时间。':planning?'同一事件合并一次，宽限取命中标签中已设置的最短时间。个人事件设置和个人宽限优先。':
     '设置会保留。含家人或伴侣标签且未被排除时，才会按订阅自动建立事项。';
   $('hint').textContent=conflict?'请先解决陌生人标签冲突。':!intake?'至少选择一种关系后可保存。':dirty?'保存后生效，历史消息不回放。':'当前规则已保存';
   $('reset').disabled=!dirty || busy;

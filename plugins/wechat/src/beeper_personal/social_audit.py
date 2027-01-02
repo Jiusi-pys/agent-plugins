@@ -7,7 +7,7 @@ consumed by triage. Replays may publish references and decisions, never jobs.
 import hashlib
 import json
 
-from . import social_context, social_grants, social_triage
+from . import social_buffer, social_context, social_grants, social_leader, social_triage
 from .followup_rules import intake_mode, triage_excluded
 from .followup_store import milliseconds
 
@@ -57,8 +57,17 @@ def _policy(db, r, now, *, replay=False):
     grants = []
     apple = []
     minutes = None
-    for cap in () if replay else social_grants.CAPABILITIES:
-        gid = r["game_id"] if cap == "game.create" else r["watch_id"]
+    source = social_buffer.role_input(db, r["msg_pk"])
+    if source:
+        mode = "excluded" if current == "excluded" else "notify_only"
+    for cap in () if replay else social_grants.ALL_CAPABILITIES:
+        gid = (
+            social_leader.grant_id(db, r)
+            if cap == social_leader.CAP
+            else r["game_id"]
+            if cap == "game.create"
+            else r["watch_id"]
+        )
         if not gid:
             continue
         rule = social_grants.resolve(db, person, r["account_id"], r["chat_id"], r["ts"], now, cap)
@@ -66,9 +75,10 @@ def _policy(db, r, now, *, replay=False):
             grants.append(cap)
             if rule["execution"] == "apple":
                 apple.append(cap)
-            minutes = rule["wait_minutes"]
+            minutes = rule.get("effective_wait_minutes", rule["wait_minutes"])
     return {
         "mode": mode,
+        **({"role": source["role"]} if source else {}),
         "grants": grants,
         "muted": muted,
         "wait_minutes": minutes,
@@ -106,7 +116,9 @@ def _associated(db, pk):
 def _device_actions(actions, policy, owner, *, replay=False):
     """Project only the Apple leg of each possible operation. No dispatch authority."""
     operations = (
-        {"reply.complete": "complete", "game.create": "create"} if owner else {"reply.create": "create"}
+        {"reply.complete": "complete", "game.create": "create"}
+        if owner
+        else {"reply.create": "create", social_leader.CAP: "create"}
     )
     for candidate in actions:
         cap = candidate["hook"]
@@ -169,7 +181,17 @@ def _decisions(db, r, policy, plan, facts, events, mode, engine):
             state, reason = "pending", "有个人模拟授权，等待同步或执行条件复核。"
         results.append(_action(action, cap, state, reason, cap))
 
-    if not owner:
+    if policy.get("role") == "leader":
+        planned = db.execute(
+            "SELECT 1 FROM social_leader_actions WHERE source_pk=?", (r["msg_pk"],)
+        ).fetchone()
+        candidate(
+            "reminder.create",
+            social_leader.CAP,
+            planned,
+            "没有经实时授权和双重核实的新交办，或已合并、处于静默时段。",
+        )
+    elif not owner:
         candidate("reply.watch", "reply.create", True, "")
     else:
         linked = db.execute(
@@ -188,9 +210,10 @@ def _decisions(db, r, policy, plan, facts, events, mode, engine):
             for e in events
         )
     )
-    candidate(
-        "reminder.create", "game.create", ready, "缺少明确的游戏邀约、本人确认或双方一致的未来时间。"
-    )
+    if not policy.get("role"):
+        candidate(
+            "reminder.create", "game.create", ready, "缺少明确的游戏邀约、本人确认或双方一致的未来时间。"
+        )
     allowed = social_triage._routes(db, r["person_id"]) if policy["mode"] == "planning" else set()
     for route in plan["routes"]:
         key = tuple(route[k] for k in FIELDS)
@@ -538,7 +561,11 @@ def _outcomes(db, r, detail):
                     pk,
                     a["capability"],
                     r["person_id"],
-                    r["game_id"] if a["capability"] == "game.create" else r["watch_id"],
+                    social_leader.grant_id(db, r)
+                    if a["capability"] == social_leader.CAP
+                    else r["game_id"]
+                    if a["capability"] == "game.create"
+                    else r["watch_id"],
                 ),
             ).fetchone()
             if effect:

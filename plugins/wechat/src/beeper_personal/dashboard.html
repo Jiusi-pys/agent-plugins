@@ -223,7 +223,7 @@ body:has(dialog[open]){overflow:hidden}
       <path d="M30 92v12m-6-6h12m124-81v10m-5-5h10" stroke="#64b69a" stroke-width="3" stroke-linecap="round"/>
     </svg>
     <h2>从第一位联系人开始</h2>
-    <p>家人或伴侣可按订阅自动建立本地事项。特别好友不会自动建立本地计划。商家和陌生人不参与分析。历史私聊可手动补记。</p>
+    <p>绑定后可核对来信策略和个人授权。商家和陌生人不参与分析。历史私聊可手动补记。</p>
     <div class="start"></div>
   </div>
   <div class="guide rule"></div>
@@ -295,7 +295,7 @@ const reasons = {
   split:'拆出独立行动', split_from:'从原行动拆分建立'
 };
 const actors = {user:'本人',engine:'自动识别',reminders:'模拟提醒'};
-const relations = {classmate:'blue', friend:'blue', close_friend:'plum', family:'green', partner:'plum', merchant:'amber', stranger:'gray'};
+const relations = {classmate:'blue', friend:'blue', close_friend:'plum', leader:'amber', family:'green', partner:'plum', merchant:'amber', stranger:'gray'};
 const kindName = item => item.planned ? '本地计划' : item.kind==='reply' ? '待回复' : '待行动';
 const localStamp = ms => new Date(ms + 8*3600000).toISOString().slice(0,16);
 function date(ms, compact=false) {
@@ -320,6 +320,12 @@ const muted = p => p?.muted || data.tags.some(t=>t.muted && p?.tags.includes(t.t
 function intakeNote(mode,silent,tags) {
   if(!mode) return '请选择至少一种关系，并核对标签是否兼容。';
   if(mode==='excluded') return '含商家或陌生人标签时，所有来信均不分析、不上报，仍可手动补记。';
+  if(data.role_enabled) {
+    const role=tags.includes('leader')?'本人另行授权后才逐条分析领导来信，按规则建立安排提醒或核对提示，不另建查看项。':
+      tags.some(t=>['family','partner','close_friend'].includes(t))?'家人、伴侣和特别好友不逐条分析。即时授权生效后首条来信就提醒查看。晚间计划由本人逐项选择。':
+      '同学和一般朋友按授权在最后一条有效来信 5 分钟后复核是否需要提醒查看，不调用 AI。';
+    return role+(silent?'已静默，暂停上报和自动提醒。':'标签不授予真实写入权限。原本地订阅不自动建计划。');
+  }
   if(data.buffer_enabled) {
     const close=mode==='planning' || tags.includes('close_friend');
     return (close?'AI 逐条分析新消息。':'同学和一般朋友只提醒查看，不调用 AI。')+
@@ -620,7 +626,9 @@ function contactList() {
     rows.replaceChildren();
     for (const p of matches) {
       const info=span('',el('b','ellipsis',p.alias),el('small','ellipsis',p.tags.map(tagName).join(' · ') || '未设置标签'));
-      const flag=!intakeMode(p.tags)?pill('待核对','amber'):p.intake_mode==='excluded'?pill('不分析','amber'):p.intake_mode==='notify_only'?pill(data.buffer_enabled?(muted(p)?'静默':p.tags.includes('close_friend')?'逐条分析':'只提醒查看'):muted(p)?'仅分析':'按需通知'):muted(p)?pill('已静默','amber'):icon('right');
+      const flag=!intakeMode(p.tags)?pill('待核对','amber'):p.intake_mode==='excluded'?pill('不分析','amber'):
+        data.role_enabled?pill(muted(p)?'已静默':p.tags.includes('leader')?'另查授权':p.tags.some(t=>['family','partner','close_friend'].includes(t))?'晚间汇总':'只提醒查看'):
+        p.intake_mode==='notify_only'?pill(data.buffer_enabled?(muted(p)?'静默':p.tags.includes('close_friend')?'逐条分析':'只提醒查看'):muted(p)?'仅分析':'按需通知'):muted(p)?pill('已静默','amber'):icon('right');
       rows.append(entry(p,info,flag,selected===p,()=>{focusPerson=p.person_id; profile(p);}));
     }
     if (!matches.length) rows.append(blank(data.people.length?'没有匹配的联系人':'尚未绑定联系人',''));
@@ -635,7 +643,7 @@ function profile(p) {
   const heading=box('pad summary',box('row spread',el('h2','',p.alias),button('管理关系',()=>location.assign('/relationships#person='+encodeURIComponent(p.person_id)),'','edit')));
   const badges=box('row');
   for (const t of p.tags) badges.append(pill(tagName(t),Object.hasOwn(relations,t)?relations[t]:'gray'));
-  const mode=intakeMode(p.tags) && p.intake_mode, planning=mode==='planning';
+  const mode=intakeMode(p.tags) && p.intake_mode, planning=mode==='planning'&&!data.role_enabled;
   heading.append(badges,box('banner '+(planning && !muted(p)?'green':'amber'),icon('bell'),intakeNote(mode,muted(p),p.tags)));
   const rules=box('pad rule stack',el('h3','',planning?'个人规则':'保存的订阅 · 不自动跟进'),
     box('row spread',span('small','本地订阅宽限'),span('',p.wait_minutes==null?'按事件取标签最短宽限':p.wait_minutes+' 分钟')));
@@ -817,7 +825,7 @@ function personForm(p) {
     const tags=selectedTags();
     const mode=intakeMode(tags);
     conflict.hidden=!conflicts(tags);
-    warning.className='banner '+(mode==='planning'?'green':'amber');
+    warning.className='banner '+(mode==='planning'&&!data.role_enabled?'green':'amber');
     note.textContent=conflict.hidden?intakeNote(mode,muted({tags,muted:mute.checked}),tags):'标签冲突，暂时无法保存。';
     submit.disabled=!mode || !wait.validity.valid || (!p && !candidate);
     subscriptions.forEach((s,i)=>{

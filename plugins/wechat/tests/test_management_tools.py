@@ -130,6 +130,7 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
         "classmate",
         "friend",
         "close_friend",
+        "leader",
         "family",
         "partner",
         "merchant",
@@ -142,6 +143,7 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
         "classmate": "notify_only",
         "friend": "notify_only",
         "close_friend": "notify_only",
+        "leader": "notify_only",
         "merchant": "excluded",
         "stranger": "excluded",
     }
@@ -557,17 +559,18 @@ def test_equal_relations_commutative_idempotent_rule_and_shortest_grace(client, 
     )
 
 
-def test_all_ten_tag_subsets_merge_without_order_or_duplicate_effects(archive):
-    """Exercise the actual writer and SQL projection for all 1024 choices."""
+def test_all_eleven_tag_subsets_merge_without_order_or_duplicate_effects(archive):
+    """Exercise the actual writer and SQL projection for all 2048 choices."""
     from itertools import combinations
 
     with board.connect(archive, write=True) as db:
         tags = sorted(t[0] for t in db.execute("SELECT tag_id FROM tags"))
-        assert len(tags) == 10
+        assert len(tags) == 11
         relation_ids = {
             "classmate",
             "friend",
             "close_friend",
+            "leader",
             "family",
             "partner",
             "merchant",
@@ -615,4 +618,4 @@ def test_all_ten_tag_subsets_merge_without_order_or_duplicate_effects(archive):
                 rows = db.execute("SELECT * FROM resolved_subscriptions WHERE person_id='p'").fetchall()
                 assert len(rows) == len({r["event_id"] for r in rows})
                 assert all(bool(r["muted"]) == ("silent" in selected) for r in rows)
-        assert accepted == 506
+        assert accepted == 1018

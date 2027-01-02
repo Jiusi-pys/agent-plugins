@@ -16,13 +16,13 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
-from . import apple_actions
+from . import apple_actions, social_buffer
 from . import social_approval as approvals
 from . import social_grants as grants
 from .dashboard import query_board
 from .followup_store import connect, milliseconds
 from .social_actions import social_tick
-from .social_view import project
+from .social_view import digest, project
 from .wechat_listener import transaction
 
 PORT = 8766
@@ -41,7 +41,8 @@ PAGES = (
     "/control",
 )
 GRANT_POST = ("grant-preview", "grant-approve", "grant-revoke")
-POST_ROUTES = ("preview", "decide", "board-change", *GRANT_POST)
+EVENING_POST = ("evening-preview", "evening-approve", "evening-dismiss")
+POST_ROUTES = ("preview", "decide", "board-change", *GRANT_POST, *EVENING_POST)
 GET_ROUTES = (
     "view",
     "control",
@@ -52,6 +53,7 @@ GET_ROUTES = (
     "audit",
     "scheduler",
     "digest",
+    "evening",
 )
 HEADERS = {
     "Cache-Control": "no-store",
@@ -162,13 +164,43 @@ def create_app(data, host, port=PORT):
                 raise ValueError("请核对审计来源和消息编号")
             with connect(data / "archive.sqlite3") as db:
                 return social_audit.inspect(db, mode=mode, msg_pk=int(pk) if pk else None)
-        if route == "digest":
-            from . import social_digest
-
+        if route in ("digest", "evening"):
             if set(params) - {"day"} or len(params.multi_items()) != len(params):
                 raise ValueError("日报只接受一个日期")
             with connect(data / "archive.sqlite3") as db:
-                return social_digest.overview(db, day=params.get("day"), private=True)
+                if route == "digest":
+                    return digest(db, day=params.get("day"), private=True)
+                from . import social_evening
+
+                return social_evening.overview(db, day=params.get("day"), private=True)
+        if route in EVENING_POST:
+            from . import social_evening
+
+            if params or not isinstance(payload, dict):
+                raise ValueError("请按原计划核对本人选择")
+            if (
+                route == "evening-preview"
+                and set(payload) == {"id", "due_ms"}
+                and all(type(n) is int and 0 < n < 2**63 for n in payload.values())
+            ):
+                return social_evening.preview(data, payload)
+            if (
+                route == "evening-approve"
+                and set(payload) == {"token", "approve"}
+                and payload["approve"] is True
+                and isinstance(payload["token"], str)
+                and payload["token"]
+            ):
+                return social_evening.approve(data, payload)
+            if (
+                route == "evening-dismiss"
+                and set(payload) == {"id", "dismiss"}
+                and type(payload["id"]) is int
+                and 0 < payload["id"] < 2**63
+                and payload["dismiss"] is True
+            ):
+                return social_evening.dismiss(data, payload)
+            raise ValueError("请逐项预览并明确批准，或确认忽略")
         if route == "scheduler":
             from .social_poll import scheduler
 
@@ -177,12 +209,13 @@ def create_app(data, host, port=PORT):
             with connect(data / "archive.sqlite3") as db:
                 return scheduler(db, private=True)
         if route == "lifecycle":
-            from . import social_buffer, social_lifecycle
+            from . import social_lifecycle
 
             with connect(data / "archive.sqlite3") as db:
                 return {
                     **social_lifecycle.overview(db),
                     "buffer_enabled": social_buffer.enabled(db),
+                    "role_enabled": social_buffer.role_enabled(db),
                     **grants.overview(db, milliseconds()),
                     "apple_ready": bool(_apple_binding(data)),
                     "csrf": csrf,

@@ -87,15 +87,19 @@ def _candidate(row):
 
 def _analysis_progress(db, person_id):
     progress = social_buffer.progress(db, person_id)
+    if progress["mode"] == "leader":
+        progress["leader_allowed"] = social_buffer.leader_allowed(db, person_id, board.milliseconds())
     return {
-        key: progress.get(key)
+        key: progress[key]
         for key in (
             "mode",
+            "leader_allowed",
             "analysis_state",
             "latest_message_ms",
             "last_analyzed_ms",
             "last_analyzed_message_ms",
         )
+        if key in progress
     }
 
 
@@ -110,6 +114,7 @@ def _contacts(db, status, q, tag):
     if status != "unbound":
         names = {}
         buffered = social_buffer.enabled(db)
+        now = board.milliseconds()
         muted_tags = {t["tag_id"] for t in catalog["tags"] if t["muted"]}
         for candidate in catalog["candidates"]:
             identity = _candidate(candidate)
@@ -123,14 +128,20 @@ def _contacts(db, status, q, tag):
             labels = [person["alias"], *names.get(person["person_id"], ())]
             if not any(query in label.casefold() for label in labels):
                 continue
-            policy = social_buffer.resolve(set(person["tags"])) if buffered else None
+            policy = social_buffer.mode(db, person["person_id"]) if buffered else None
             contacts.append(
                 {
                     "status": "bound",
                     "analysis_mode": policy,
                     "triage_excluded": person["intake_mode"] == "excluded",
                     "intake_mode": person["intake_mode"],
-                    "report_allowed": policy in (None, "close")
+                    "report_allowed": (
+                        policy in (None, "close")
+                        or (
+                            policy == "leader"
+                            and social_buffer.leader_allowed(db, person["person_id"], now)
+                        )
+                    )
                     and person["intake_mode"] != "excluded"
                     and not person["muted"]
                     and muted_tags.isdisjoint(person["tags"]),
@@ -164,7 +175,8 @@ def _profile(db, catalog, person_id):
     }
     tag_mutes = [t["tag_id"] for t in catalog["tags"] if t["muted"] and t["tag_id"] in person["tags"]]
     mode = person["intake_mode"]
-    policy = social_buffer.resolve(set(person["tags"])) if social_buffer.enabled(db) else None
+    planning = mode == "planning" and not social_buffer.role_enabled(db)
+    policy = social_buffer.mode(db, person["person_id"]) if social_buffer.enabled(db) else None
     muted = person["muted"] or bool(tag_mutes)
     subscriptions = []
     for event in catalog["events"]:
@@ -191,7 +203,7 @@ def _profile(db, catalog, person_id):
                 "tag_ids": tags,
                 "override": override,
                 "configured": row is not None,
-                "enabled": row is not None and mode == "planning",
+                "enabled": row is not None and planning,
                 "muted": muted,
                 "wait_ms": row["wait_ms"] if row is not None else None,
                 "wait_source": source,
@@ -204,9 +216,14 @@ def _profile(db, catalog, person_id):
         "intake_mode": mode,
         "analysis_mode": policy,
         "triage_excluded": mode == "excluded",
-        "report_allowed": policy in (None, "close") and mode != "excluded" and not muted,
+        "report_allowed": (
+            policy in (None, "close")
+            or (policy == "leader" and social_buffer.leader_allowed(db, person_id, board.milliseconds()))
+        )
+        and mode != "excluded"
+        and not muted,
         "configured_event_ids": sorted(resolved),
-        "effective_event_ids": sorted(resolved) if mode == "planning" else [],
+        "effective_event_ids": sorted(resolved) if planning else [],
     }
 
 
@@ -486,17 +503,17 @@ def register_management(mcp, path, *, writable):
     ) -> dict[str, Any]:
         """查询 inbox_policy、平级关系、事件模板及 lifecycle。指定 person_id 核对事件、计时和 Apple 持续授权。
         scheduler=true 查数据库队列和检查间隔。附 person_id 可查该私聊消息及 AI 分析进度。
-        digest=true 只查脱敏日报，可选北京时间 day (YYYY-MM-DD)。不触发检查、发送或写入。"""
+        digest=true 只查脱敏日报和晚间计划候选状态，可选北京时间 day (YYYY-MM-DD)。不触发检查、发送或写入。"""
         with _connection(path) as db:
             from . import social_poll
             from .social_lifecycle import overview
 
             if digest:
-                from . import social_digest
+                from . import social_view
 
                 if scheduler or person_id is not None:
                     raise ValueError("日报不能和调度或联系人查询合用")
-                return {"digest": social_digest.overview(db, day=day)}
+                return {"digest": social_view.digest(db, day=day)}
             if day is not None:
                 raise ValueError("仅日报支持指定日期")
             if scheduler:
@@ -522,8 +539,9 @@ def register_management(mcp, path, *, writable):
                 "tags": catalog["tags"],
                 "events": catalog["events"],
                 "relation_tags": list(board.RELATIONS),
-                "inbox_policy": board.INBOX_POLICY,
+                "inbox_policy": board.inbox_policy(db),
                 "buffer_enabled": social_buffer.enabled(db),
+                "role_enabled": social_buffer.role_enabled(db),
             }
             if person_id is not None:
                 result.update(_profile(db, catalog, person_id))
@@ -589,9 +607,9 @@ def register_management(mcp, path, *, writable):
         confirmation_token: Person | None = None,
     ) -> dict[str, Any]:
         """新绑定需 msg_pk、alias、tags。修改需 person_id 和最新 rule_version。未传字段沿用，数组全量替换，wait_minutes 用 default 恢复模板。
-        tags 平级去重，至少一个关系 classmate、friend、close_friend、family、partner、merchant、stranger。stranger 仅与 silent 兼容。
-        商家或陌生人跳过分析。数据库模式下同学和一般朋友只按授权提醒查看，特别好友、家人、伴侣的新消息逐条分析。只有家人、伴侣能按订阅自动计划。
-        wait_minutes 只调整本地订阅，不变更 Apple 授权。数据库模式的待回复从最后一条有效来信起等待 5 分钟。
+        tags 平级去重，至少一个关系 classmate、friend、close_friend、family、partner、leader、merchant、stranger。stranger 仅与 silent 兼容。
+        启用新版角色策略后，家人、伴侣和特别好友仅在晚间汇总计划，同学和一般朋友只提醒查看。领导须本人标记并单独授权才逐条分析。商家和陌生人排除。
+        wait_minutes 只调整本地订阅，不改变真实提醒授权。区分标签、分析策略和个人授权的 effective_capabilities。
         默认预览。向用户展示目标、规则前后差异和影响数，隐藏凭据。仅获明确批准后十分钟内按原参数附 preview=false 和 confirmation_token 执行。不发消息。"""
         request = {
             "op": "person",

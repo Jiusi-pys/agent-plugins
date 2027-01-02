@@ -89,7 +89,7 @@ def main():
                 now = milliseconds()
                 enable(db, now)
                 with transaction(db):
-                    social_buffer.install(db, now)
+                    social_buffer.install_roles(db, now)
             return
         return serve(DATA, CONFIG)
     if args.mode in ("social-console", "social-tick"):

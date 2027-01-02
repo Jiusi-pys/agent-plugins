@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import apple_actions as apple
-from . import social_buffer, social_poll
+from . import social_buffer, social_leader, social_poll
 from . import social_grants as grants
 from .followup_rules import MINUTE, ZONE
 
@@ -34,6 +34,11 @@ def reserve(db, effect, binding):
         "SELECT account_id,chat_id,id FROM messages WHERE msg_pk=?", (effect["source_pk"],)
     ).fetchone()
     key = json.dumps(["social-v1", binding, *msg, effect["capability"]], separators=(",", ":"))
+    if effect["capability"] == social_leader.CAP:
+        kind = db.execute("SELECT kind FROM social_events WHERE id=?", (effect["event_id"],)).fetchone()[
+            0
+        ]
+        key += ":" + kind
     rid = hashlib.sha256(key.encode()).hexdigest()[:32]
     if not db.execute(
         """INSERT INTO social_apple_jobs(effect_id,request_id)
@@ -59,10 +64,18 @@ def _source(db, job, now):
     r = db.execute(
         "SELECT * FROM social_inputs WHERE msg_pk=? AND valid=1", (job["source_pk"],)
     ).fetchone()
-    if not r or r["person_id"] != job["person_id"] or cap not in grants.CAPABILITIES:
+    if not r or r["person_id"] != job["person_id"] or cap not in grants.ALL_CAPABILITIES:
         return None, None
-    gid = r["game_id"] if cap == "game.create" else r["watch_id"]
-    if gid != job["grant_id"] or (r["direction"] == "peer") != (cap == "reply.create"):
+    gid = (
+        social_leader.grant_id(db, r)
+        if cap == social_leader.CAP
+        else r["game_id"]
+        if cap == "game.create"
+        else r["watch_id"]
+    )
+    if gid != job["grant_id"] or (r["direction"] == "peer") != (
+        cap in ("reply.create", social_leader.CAP)
+    ):
         return None, None
     g = grants.resolve(db, r["person_id"], r["account_id"], r["chat_id"], r["ts"], now, cap)
     if not g or g["execution"] != "apple" or g["id"] != gid or g["bound_ms"] != r["bound_ms"]:
@@ -100,7 +113,14 @@ def _check(db, job, now, *, claiming=True):
     ).fetchone():
         return "wait"
     barrier = r["ts"]
-    if cap == "game.create":
+    if cap == social_leader.CAP:
+        decision = social_leader.inspect(db, job, r, now)
+        if decision != "ready":
+            return decision
+        due = social_leader.details(db, job["event_id"])[1] or alarm(db, now)
+        if grants.quiet(g, due, cap):
+            return "expired"
+    elif cap == "game.create":
         if sliding and not social_buffer.can_analyze(db, r["msg_pk"]):
             return "blocked"
         event = db.execute(
@@ -219,7 +239,7 @@ def _record(db, job, receipt, now, due):
     db.execute(
         "UPDATE social_effects SET charged_day=coalesce(charged_day,?) WHERE id=?", (day, job["id"])
     )
-    if job["capability"] == "reply.create":
+    if job["capability"] in ("reply.create", social_leader.CAP):
         db.execute("UPDATE social_effects SET due_ms=?,alarm_ms=? WHERE id=?", (due, due, job["id"]))
     if job["state"] != "review":
         _state(db, job["id"], "apple_sent" if receipt == "dispatched" else receipt, now)
@@ -290,12 +310,19 @@ def _handoff(data, db, actions, job, poll, now):
         alias = db.execute("SELECT alias FROM people WHERE person_id=?", (job["person_id"],)).fetchone()[
             0
         ]
-        label = title(alias, cap)
+        label = (
+            social_leader.title(db, job["event_id"], alias)
+            if cap == social_leader.CAP
+            else title(alias, cap)
+        )
         if not alias.strip() or not label.isprintable() or len(label) > 200:
             _state(db, job["id"], "review", now)
             return None
         # Allow for Mac delivery and an absolute EventKit alarm after the 5 minute gate.
-        due = alarm(db, now) if cap == "reply.create" else job["due_ms"]
+        if cap == social_leader.CAP:
+            due = social_leader.details(db, job["event_id"])[1] or alarm(db, now)
+        else:
+            due = alarm(db, now) if cap == "reply.create" else job["due_ms"]
     expiry = now + apple.DELIVERY_MS
     if op == "create":
         expiry = min(due, expiry)

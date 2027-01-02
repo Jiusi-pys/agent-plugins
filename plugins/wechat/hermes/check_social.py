@@ -47,6 +47,7 @@ async def check():
         rules = result.structuredContent
         modes = {
             "classmate": "notify_only",
+            "leader": "notify_only",
             "friend": "notify_only",
             "close_friend": "notify_only",
             "family": "planning",
@@ -78,7 +79,11 @@ async def check():
         print("Database check queues:", len(stats["queues"]), "tracked:", stats["tracked"])
         policy = rules["inbox_policy"]
         if (
-            policy["relation_modes"] != modes
+            not rules["role_enabled"]
+            or policy["analysis_policy"]["per_message_requires"] != "leader.create"
+            or policy["analysis_policy"]["automatic_local_plans"]
+            or policy["analysis_policy"]["daily_plan_selection"] != ["family", "partner", "close_friend"]
+            or policy["relation_modes"] != modes
             or policy["relationship_model"] != "unordered_set"
             or policy["exclusive_tags"]["stranger"]["compatible_with"] != ["silent"]
             or policy["merge"]["tag_wait_ms"] != "min_non_null"

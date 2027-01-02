@@ -116,6 +116,10 @@ def defer(db, m, now):
 
 
 def _routes(db, uid):
+    from . import social_buffer
+
+    if social_buffer.role_enabled(db):
+        return set()
     if intake_mode(db, uid) != "planning":
         return set()
     return ROUTES.intersection(
@@ -151,6 +155,10 @@ def _data(db, job):
         (m["account_id"], m["chat_id"], uid),
     ).fetchone()
     mode = intake_mode(db, uid) if job["received_mode"] == "planning" else "notify_only"
+    from . import social_buffer
+
+    if social_buffer.role_enabled(db):
+        mode = "notify_only"
     routes = _routes(db, uid) if mode == "planning" else set()
     if m["kind"] != "TEXT" or not (m["text"] or "").strip() or len(m["text"]) > 4000:
         routes.discard(("plan_confirm", "task.plan", "open_plan"))
@@ -262,7 +270,7 @@ def decide_one(db, *, analyze=None, clock=milliseconds):
         if (
             initial is None
             or _handled(db, pk)
-            or (social_buffer.enabled(db) and not social_buffer.can_analyze(db, pk))
+            or (social_buffer.enabled(db) and not social_buffer.can_analyze(db, pk, now))
         ):
             _finish(db, pk, now, "skipped")
             return True
@@ -318,13 +326,35 @@ def decide_one(db, *, analyze=None, clock=milliseconds):
 def _notice(db, job, now):
     from . import social_audit, social_buffer
 
-    if social_buffer.enabled(db) and not social_buffer.can_analyze(db, job["msg_pk"]):
+    if social_buffer.enabled(db) and not social_buffer.can_analyze(db, job["msg_pk"], now):
         return None
     info = _data(db, job)
     if not info or info[2] or job["reason"] not in REASONS:
         return None
     msg, alias, _, options, _ = info
     pk = job["msg_pk"]
+    timed = False
+    if social_buffer.role_enabled(db):
+        from . import social_grants
+
+        g = social_grants.resolve(
+            db, job["person_id"], msg["account_id"], msg["chat_id"], msg["ts"], now, "leader.create"
+        )
+        if not g or g["execution"] != "apple":
+            return None
+        timed = db.execute(
+            """SELECT 1 FROM social_leader_actions a JOIN social_effects e ON e.event_id=a.event_id
+           WHERE a.source_pk=? AND a.deadline_ms>? AND e.state IN ('waiting','apple_pending','apple_sent','created')""",
+            (pk, now),
+        ).fetchone()
+        if (
+            not timed
+            and db.execute(
+                "SELECT 1 FROM social_leader_actions WHERE source_pk=? AND deadline_ms IS NOT NULL",
+                (pk,),
+            ).fetchone()
+        ):
+            return None
     if now - msg["ts"] > 6 * 3600000 or now < msg["ts"]:
         return None
     # Contextual decisions skip the legacy classifier (zero attempts). Check
@@ -343,11 +373,14 @@ def _notice(db, job, now):
         (msg["account_id"], msg["chat_id"], msg["ts"]),
     ).fetchone():
         return None
-    if db.execute(
-        """SELECT 1 FROM social_triage WHERE person_id=? AND reason=?
+    if (
+        not timed
+        and db.execute(
+            """SELECT 1 FROM social_triage WHERE person_id=? AND reason=?
         AND notice IN ('sending','sent','unknown','duplicate') AND notice_ms>?""",
-        (job["person_id"], job["reason"], now - 900000),
-    ).fetchone():
+            (job["person_id"], job["reason"], now - 900000),
+        ).fetchone()
+    ):
         return None
     actual = _actual(db, pk)
     if not actual.issubset(options):
@@ -361,6 +394,8 @@ def _notice(db, job, now):
     if items and not ids:
         return None
     subject = "、".join(sorted({EVENTS[r[0]] for r in actual})) or "请核对这条微信"
+    if timed:
+        subject = "领导有明确安排，请及时核对"
     title = "".join(re.findall(r"[\u4e00-\u9fffA-Za-z0-9 ·]", alias))[:24].strip() or "已绑定联系人"
     # Only an owner-set alias, fixed vocabulary, local IDs and time. Never relay incoming text.
     when = datetime.fromtimestamp(msg["ts"] / 1000, ZONE).strftime("%m月%d日 %H:%M")

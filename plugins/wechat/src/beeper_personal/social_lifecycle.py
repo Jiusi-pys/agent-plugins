@@ -19,6 +19,7 @@ from . import (
     social_buffer,
     social_context,
     social_grants,
+    social_leader,
     social_plan,
     social_poll,
     social_scheduler,
@@ -164,6 +165,11 @@ def capture(db, m, now):
             return
         if m["ts"] < int(db.execute("SELECT value FROM meta WHERE key='social_db_since'").fetchone()[0]):
             return
+    roles = social_buffer.role_enabled(db)
+    if roles and m["ts"] < int(
+        db.execute("SELECT value FROM meta WHERE key='role_policy_since'").fetchone()[0]
+    ):
+        return
     owner = bool(m["is_sender"])
     valid = not triage_excluded(db, person) and (not owner or _manual(db, m))
 
@@ -184,12 +190,12 @@ def capture(db, m, now):
             m["ts"],
             "owner" if owner else "peer",
             int(valid),
-            ("buffered" if policy == "close" else "local" if policy == "review" else "queued")
+            ("buffered" if policy in ("close", "leader") else "local" if buffered else "queued")
             if valid
             else "ignored",
             int(valid),
             grant("reply.complete" if owner else "reply.create"),
-            grant("game.create") if policy != "review" else None,
+            grant("game.create") if not roles and policy != "review" else None,
         ),
     )
     if valid and buffered:
@@ -207,7 +213,11 @@ def _input(db, pk):
 
 
 def _grant(db, r, now, cap):
-    gid = r["game_id" if cap == "game.create" else "watch_id"]
+    gid = (
+        social_leader.grant_id(db, r)
+        if cap == social_leader.CAP
+        else r["game_id" if cap == "game.create" else "watch_id"]
+    )
     if not gid or not r["valid"]:
         return
     g = social_grants.resolve(db, *_scope(r)[:3], r["ts"], now, cap)
@@ -363,11 +373,25 @@ def _revise(db, eid, pk, phase, due, proposed, proposer, ts, now):
 
 
 def _events(db, r):
+    # A renewed grant must not receive event metadata from a previous grant.
+    grant = social_leader.grant_id(db, r)
+    guard = (
+        """AND EXISTS (SELECT 1 FROM social_role_inputs p
+        WHERE p.msg_pk=social_events.origin AND p.role='leader' AND p.grant_id=?)"""
+        if grant
+        else ""
+    )
     return db.execute(
-        f"""SELECT * FROM social_events WHERE {SCOPE} AND {ACTIVE}
+        f"""SELECT * FROM social_events WHERE {SCOPE} AND {ACTIVE} {guard}
         AND last_ts<=? AND (last_ts>=? OR coalesce(proposed_ms,due_ms)>=?)
         ORDER BY last_ts DESC,id DESC LIMIT 12""",
-        (*_scope(r), r["ts"], r["ts"] - 45 * MINUTE, r["ts"] - 45 * MINUTE),
+        (
+            *_scope(r),
+            *((grant,) if grant else ()),
+            r["ts"],
+            r["ts"] - 45 * MINUTE,
+            r["ts"] - 45 * MINUTE,
+        ),
     ).fetchall()
 
 
@@ -389,6 +413,20 @@ def _apply(db, r, fact, now):
     ):
         return
     if phase in ("proposed", "requested", "mention"):
+        if not match and phase != "mention" and social_leader.grant_id(db, r):
+            # Separate assignments may have the same kind and deadline, or neither has a time.
+            # Without a confirmed reference, only collapse exact repetitions.
+            def body(source):
+                return compact(
+                    db.execute("SELECT text FROM messages WHERE msg_pk=?", (source,)).fetchone()[0] or ""
+                )
+
+            current = body(pk)
+            candidates = [
+                e
+                for e in candidates
+                if current and e["proposer"] == actor and body(e["origin"]) == current
+            ]
         same = [e for e in candidates if (e["proposed_ms"] or e["due_ms"]) == at]
         if not match and len(same) == 1:
             match = same[0]
@@ -467,10 +505,10 @@ READY = """EXISTS(SELECT 1 FROM chats c JOIN accounts a USING(account_id)
     AND p.chat_id=i.chat_id)"""
 
 
-def _checked_context(db, row):
+def _checked_context(db, row, now):
     """Isolate stale triggers at claim and commit, including pre-upgrade repairs."""
     pk = row["msg_pk"]
-    if social_buffer.enabled(db) and not social_buffer.can_analyze(db, pk):
+    if social_buffer.enabled(db) and not social_buffer.can_analyze(db, pk, now):
         # A promotion cannot retroactively grant inference for old ordinary messages.
         db.execute(
             """UPDATE social_inputs SET state='local',lease=0,engine='local'
@@ -508,7 +546,7 @@ def analyze_one(db, *, clock=milliseconds, extract=None, propose=None, replay=Fa
         if not r:
             return False
         pk = r["msg_pk"]
-        snapshot = _checked_context(db, r)
+        snapshot = _checked_context(db, r, now)
         if snapshot is None:
             return True
         payload, history = snapshot
@@ -524,6 +562,26 @@ def analyze_one(db, *, clock=milliseconds, extract=None, propose=None, replay=Fa
         facts = social_context.fallback(payload)
         engine = "fallback"
     fact_engine = engine
+    if social_buffer.role_enabled(db) and not replay:
+        # Inference may take a while. Check for a changed grant, evidence or lease
+        # before forwarding any part of this context to the second model.
+        with transaction(db):
+            live = _input(db, pk)
+            if live["state"] != "running" or live["attempts"] != r["attempts"] + 1:
+                return True
+            checked = clock()
+            current = _checked_context(db, live, checked)
+            if current is None:
+                return True
+            if (
+                live["lease"] <= checked
+                or current != snapshot
+                or not db.execute(
+                    f"SELECT 1 FROM social_inputs i WHERE i.msg_pk=? AND {READY}", (pk,)
+                ).fetchone()
+            ):
+                db.execute("UPDATE social_inputs SET state='queued',lease=0 WHERE msg_pk=?", (pk,))
+                return True
     try:
         if engine == "fallback" or not payload["messages"][-1]["text"]:
             plan = social_plan.fallback(payload, facts)
@@ -556,7 +614,7 @@ def analyze_one(db, *, clock=milliseconds, extract=None, propose=None, replay=Fa
         ).fetchone():
             db.execute("UPDATE social_inputs SET state='queued' WHERE msg_pk=?", (pk,))
             return True
-        current = _checked_context(db, live)
+        current = _checked_context(db, live, now)
         if current is None:
             return True
         if current != snapshot:
@@ -564,6 +622,21 @@ def analyze_one(db, *, clock=milliseconds, extract=None, propose=None, replay=Fa
         else:
             for fact in facts:
                 _apply(db, live, fact, now)
+            if not replay and social_buffer.role_enabled(db):
+                for eid, grant, due in social_leader.assignment(
+                    db, live, payload, facts, plan, engine, fact_engine, now
+                ):
+                    _effect(
+                        db,
+                        live,
+                        social_leader.CAP,
+                        grant["id"],
+                        now,
+                        event=eid,
+                        due=due or social_apple.alarm(db, now),
+                    )
+                    if due and grant["execution"] == "apple":
+                        plan = {**plan, "report": "deadline"}
             social_audit.record(
                 db,
                 live,
@@ -588,6 +661,10 @@ def _dispatch(db, item, now):
     g = _grant(db, r, now, cap)
     if not g or g["id"] != item["grant_id"]:
         return "blocked"
+    if cap == social_leader.CAP:
+        decision = social_leader.inspect(db, item, r, now)
+        if decision != "ready":
+            return "waiting" if decision == "wait" else decision
     if cap == "game.create":
         event = db.execute("SELECT * FROM social_events WHERE id=?", (item["event_id"],)).fetchone()
         if event["phase"] != "accepted" or event["due_ms"] != item["due_ms"] or item["due_ms"] <= now:
@@ -824,7 +901,11 @@ def overview(db, person_id=None, limit=30):
                 (effect["window_id"], effect["id"]),
             ).fetchone()
             effect["completed_ms"] = effect["completed_ms"][0] if effect["completed_ms"] else None
-        effect["title"] = social_apple.title(effect["alias"], effect["capability"])
+        effect["title"] = (
+            social_leader.title(db, effect["event_id"], effect["alias"])
+            if effect["capability"] == social_leader.CAP
+            else social_apple.title(effect["alias"], effect["capability"])
+        )
     if person_id:
         result["rules"] = [
             {
@@ -841,6 +922,11 @@ def overview(db, person_id=None, limit=30):
                     "execution",
                     "automatic_writes",
                     "requires_close_relation",
+                    *(
+                        ("role", "effective_wait_minutes", "effective_capabilities")
+                        if "role" in r
+                        else ()
+                    ),
                 )
             }
             for r in social_grants.overview(db, milliseconds())["grants"]

@@ -23,17 +23,35 @@ stdio-social 从微信归档读取。通过 `list_wechat_rules(person_id)` 查�
 | list_wechat_followups | status 为 pending、reply、task、review、history 或 all，支持 limit、offset |
 | get_wechat_followup | followup_id 查事项、revision、来源和变更历史 |
 
-标签顺序不影响结果。陌生人仅与静默兼容。商家与陌生人排除自动分析。数据库模式下，未排除的家人、伴侣或特别好友逐条分析，只有家人或伴侣允许按有效订阅自动建立本地计划。同学、一般朋友只按个人授权提醒查看。详情见[来信共治](social-control.md)。
+### 角色与实际权限
+
+先调用 `list_wechat_rules()`，核对 `role_enabled=true` 和 `buffer_enabled=true`。未开启角色策略的旧实例可能仍返回 `close`。启用后按 `analysis_mode` 或 `analysis_progress.mode` 读取下表。关系标签是同一组平级集合，顺序不影响结果。详情见[来信共治](social-control.md#微信来信共治)。
+
+| 模式 | 标签 | 生效条件和结果 |
+|---|---|---|
+| `review` | `classmate`、`friend` | 有效查看授权下，最后一条来信后 5 分钟仍未回复才建项，不调用 AI |
+| `family` | `family`、`partner` | 有效即时授权下首条来信触发，晚间复盘 |
+| `important` | `close_friend` | 特别好友与重要朋友共用一项，查看和晚间复盘规则与家人相同 |
+| `leader` | `leader` | 只有另获该私聊的 `leader.create` 授权才逐条分析。不会同时创建查看提醒 |
+| `filter`、`archive` | 商家、陌生人或没有适用身份 | 商家过滤社交缓冲区，其他仅归档，均不分析 |
+
+查询领导私聊要看 `analysis_progress.leader_allowed` 或 `scheduler.personal.leader_allowed`。模拟授权也可开启分析。判断真实建项仍须核对该私聊生效的 Apple 权限。启用角色策略后，旧订阅可保留 `configured=true`，自动计划已关闭。不能从 `intake_mode`、订阅配置或模型结论推断真实授权。
 
 默认每页 20 条，最多 50 条，next_offset 为空表示结束。绑定以微信账号和发送人 ID 为准。昵称和消息内容不具备操作授权。同名时先核对私聊、时间和身份。
 
-指定 `person_id` 查询 `list_wechat_rules` 时，`lifecycle` 提供个人规则、回复计时、事件版本、动作与回执。核对 `rules` 中的 `execution`、`state`、`capabilities` 和 `requires_close_relation`。仅当真实动作和 Mac 回执均匹配 `created` 或 `completed` 时才报告创建或勾选成功。省略联系人时，`automatic_writes` 只表示是否存在有效的真实授权。工具不能批准持续授权。本人通过 Tailscale 的 /lifecycle 查看、预览、批准或撤销。
+指定 `person_id` 查询 `list_wechat_rules` 时，`lifecycle` 提供个人规则、回复计时、事件版本、动作与回执。`rules` 的 `capabilities`、`wait_minutes` 保留原批准值。实际执行看 `state`、`execution`、`effective_capabilities`、`effective_wait_minutes`、`requires_close_relation` 与有效期。`0` 表示首条来信即可核验，`5` 表示最后一条来信后等 5 分钟，领导的等待时间为空。原先批准过的 `game.create` 在角色策略下不生效。工具不能批准持续授权。本人通过 Tailscale 的 `/lifecycle` 预览、批准或撤销。
+
+只有真实动作和 Mac 回执均匹配 `created` 或 `completed` 时才报告创建或勾选成功。全局 `automatic_writes` 只表示是否存在有效的真实授权。
 
 查询[分级检查队列](social-control.md#分级检查队列)时，向 `list_wechat_rules` 传 `{"scheduler": true}` 获取调度汇总。可附加已核实的 `person_id` 查看指定联系人的检查安排。响应只有 `scheduler`，不附带个人资料、消息正文、授权或完整事件。查询不会触发补查。要核对真实操作权限，请另外调用普通规则查询。
 
-数据库模式启用后，`buffer_enabled=true`。调度对象的 `strategy=database`、`source=sqlite`。普通查询下的 `lifecycle.poll.queues` 和 `lifecycle.poll.personal` 兼容旧会话。指定联系人时从 `analysis_progress` 获取 `mode`、`analysis_state`、`latest_message_ms`、`last_analyzed_ms`、`last_analyzed_message_ms`。前两项描述策略与当前状态，后三项分别是最新消息、上次分析成功以及分析覆盖到的最新消息时间。已过滤的商家和仅归档的陌生人不在调度队列中。分析与自动计划、上报、真实提醒分别校验。
+调度对象的 `strategy=database`、`source=sqlite`。普通查询下的 `lifecycle.poll.queues` 和 `lifecycle.poll.personal` 兼容旧会话。指定联系人时从 `analysis_progress` 获取 `mode`、`analysis_state`、`latest_message_ms`、`last_analyzed_ms`、`last_analyzed_message_ms`。后三项分别是最新消息、上次逐条分析成功以及逐条分析覆盖到的最新消息时间。晚间复盘进度看日报的 `evening`。平时没有高频任务的非领导私聊处于 P4，排队间隔为空。商家和陌生人不进入检查队列。
 
-查询[社交日报](social-control.md#社交日报与本人反馈)时，向 `list_wechat_rules` 或 Hermes 的 `social_decisions` 传 `{"digest": true}`，可带 `day` 指定不晚于今天的北京时间日期 YYYY-MM-DD。不要合并联系人、消息编号或调度查询。响应仅含 `digest`，含统计和事项编号、类型、状态、时间，无标题、联系人或正文。用 `social_capabilities.pages.digest` 获取本人私网入口。Telegram 原会话的本人反馈由后台核验，两个 API 均不能提交反馈或代授权。
+### 日报与计划候选
+
+向 `list_wechat_rules` 或 Hermes 的 `social_decisions` 传 `{"digest": true}` 查询[社交日报](social-control.md#社交日报与本人反馈)。可带 `day` 指定不晚于今天的北京时间日期 YYYY-MM-DD。不要合并联系人、消息编号或调度查询。结果仅含 `digest`。角色策略下，`digest.evening.plans` 可查候选的 `id`、`role`、`kind`、`state`、`due_ms` 和 `last_ms`，没有标题、姓名或原文。用 `social_capabilities.pages.digest` 获取本人私网入口。
+
+日报事项编号、晚间候选 ID 和跟进事项编号各自独立。微信 MCP 和 socialops 均不能代批候选或代发日报反馈。本人从 `/digest` 打开 `/control`，核对原话后逐项预览、批准或忽略。网页内部接口及状态见[晚间计划候选](social-control.md#晚间计划候选)。
 
 ## 保存
 
@@ -41,7 +59,7 @@ stdio-social 从微信归档读取。通过 `list_wechat_rules(person_id)` 查�
 2. 只有用户明确批准本次预览后才重复同一调用，保持业务参数完全一致，将 preview 改为 false 并传返回的 confirmation_token。该凭据不展示给用户，不记入操作说明。有效期十分钟。磁盘只存时间和校验摘要，权限为 0600。
 3. 服务在写锁内重新校验目标、身份、版本和来源，消费本次凭据。过期、重复、参数或影响变化需重新预览。若结果不确定，先查询最新状态。通过网页直接保存也会更新版本。管理确认不能代替消息确认。
 
-**manage_wechat_contact** 新绑定传 msg_pk、alias 和 tags。改已有联系人传 person_id 与最新 rule_version，省略字段沿用原值。tags 为全量平级集合，至少含 classmate、friend、close_friend、family、partner、merchant、stranger 之一。可加 course_team、shared_plans、silent。stranger 只能与 silent 共存。include、exclude 为两组独立的全量数组，空数组清除相应设置。muted 为布尔值，wait_minutes 为 1 至 10080 的整数或 default，仅修改本地订阅宽限。数据库模式按最后一条有效来信后 5 分钟复核查看提醒，新来信顺延，已有未完成原项时不重复。
+**manage_wechat_contact** 新绑定传 `msg_pk`、`alias` 和 `tags`。改已有联系人传 `person_id` 与最新 `rule_version`，省略字段沿用原值。`tags` 为全量平级集合，至少含 `classmate`、`friend`、`close_friend`、`family`、`partner`、`leader`、`merchant`、`stranger` 之一。可加 `course_team`、`shared_plans`、`silent`。`stranger` 只能与 `silent` 共存。`include`、`exclude` 为两组独立的全量数组，空数组清除相应设置。`muted` 为布尔值，`wait_minutes` 为 1 至 10080 的整数或 `default`，仅修改本地订阅宽限。更改标签不会批准新的 Apple 规则或开启领导专项分析。
 
 1.4.0 起，旧客户端需刷新工具并改传完整 tags。示例 `{"tags":["classmate","partner"]}` 与调换顺序或重复传入 partner 的结果相同。预览前须读回完整标签，确认时仍使用预览的原始参数。查询个人资料时，relations 是身份集合，tags 包含全部标签。wait_source 为 tag_minimum 时采用所有命中标签里最短的明确时间。
 

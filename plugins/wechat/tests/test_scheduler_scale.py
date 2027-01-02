@@ -25,3 +25,9 @@ def test_wake_preemption_merge_and_aging():
     assert (
         result["wake_preempted_due"] and result["duplicate_wakes_merged"] and result["overdue_promoted"]
     )
+
+
+def test_legacy_profile_remains_opt_in():
+    result = bench["benchmark"](500, 360, roles=False)
+    assert result["profile"] == "legacy" and result["database_checks"] == 43
+    assert result["analysis_queued"] == 0

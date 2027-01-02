@@ -15,7 +15,7 @@ TRIAGE_EXCLUSIONS = frozenset(TRIAGE_GROUPS)
 PLANNING_RELATIONS = frozenset({"family", "partner"})
 
 
-RELATIONS = ("classmate", "family", "partner", "friend", "close_friend", *TRIAGE_GROUPS)
+RELATIONS = ("classmate", "family", "partner", "friend", "close_friend", "leader", *TRIAGE_GROUPS)
 STRANGER_COMPATIBLE = frozenset({"silent"})
 
 

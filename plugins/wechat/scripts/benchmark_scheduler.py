@@ -4,6 +4,8 @@ PYTHONPATH=src .venv/bin/python scripts/benchmark_scheduler.py
 
 Each simulated second allows one bounded local tick. No WebSocket, Beeper API,
 AI, notification, device, stored credentials or production database are used.
+Role mode exercises recently active but passive family, friends and classmates,
+plus synthetic leader approvals. Use --legacy to repeat the previous profile.
 """
 
 import argparse
@@ -12,7 +14,7 @@ import time
 from contextlib import closing
 from datetime import datetime
 
-from beeper_personal import social_buffer, social_lifecycle
+from beeper_personal import social_buffer, social_grants, social_lifecycle
 from beeper_personal import social_scheduler as queues
 from beeper_personal.archive import Archive
 
@@ -21,12 +23,13 @@ BASE = int(START.timestamp()) * 1000
 MIX = (3, 7, 20, 170, 300)
 
 
-def seed(db, size):
+def seed(db, size, *, roles=True):
     """Repeat a batch of 500 contacts. P0 and P1 have one unresolved item each."""
     assert size >= 500 and size % 500 == 0
     with db:
         db.execute("INSERT INTO accounts(account_id,network) VALUES('wx','WeChat')")
-        for p, (count, age_s) in enumerate(zip(MIX, (10, 10, 10, 3600, 8 * 86400))):
+        ages = (10, 10, 10, 3600, 10 if roles else 8 * 86400)
+        for p, (count, age_s) in enumerate(zip(MIX, ages, strict=True)):
             rows = [(f"P{p}-{n:05}",) for n in range(count * (size // 500))]
             db.executemany("INSERT INTO chats(account_id,id,kind) VALUES('wx',?,'single')", rows)
             db.executemany(
@@ -55,17 +58,40 @@ def seed(db, size):
                    kind,phase,origin,last_ts,revision,updated_ms)
                    SELECT person_id,'wx',chat_id,0,'game','requested',msg_pk,ts,1,ts
                    FROM social_inputs WHERE chat_id LIKE 'P1-%'""")
-        social_buffer.ensure(db, BASE)
-        queues.ensure(db, BASE)
+        if roles:
+            db.execute("""UPDATE person_tags SET tag_id=CASE
+               WHEN substr(person_id,1,2) IN ('P1','P2','P3') THEN 'leader'
+               WHEN person_id LIKE 'P4-%' AND substr(person_id,-1) IN ('0','1','2') THEN 'family'
+               WHEN person_id LIKE 'P4-%' AND substr(person_id,-1) IN ('3','4','5') THEN 'close_friend'
+               ELSE 'classmate' END""")
+            social_buffer.install_roles(db, BASE)
+            for (pid,) in db.execute(
+                "SELECT person_id FROM person_tags WHERE tag_id='leader'"
+            ).fetchall():
+                approval = social_grants.preview(
+                    db,
+                    {
+                        "person_id": pid,
+                        "account_id": "wx",
+                        "chat_id": pid,
+                        "capabilities": ["leader.create"],
+                        "expires_ms": BASE + 86400000,
+                        "execution": "simulation",
+                    },
+                    BASE,
+                )
+                social_grants.approve(db, approval["token"], BASE)
+        else:
+            social_buffer.install(db, BASE)
     queues.tick(db, BASE, limit=size)
     assert not db.execute("PRAGMA foreign_key_check").fetchone()
 
 
-def contention():
+def contention(*, roles=True):
     """A sleeping DM wakes immediately, while an overdue check can overtake new work."""
     with closing(Archive(":memory:")) as store:
         db = store.db
-        seed(db, 500)
+        seed(db, 500, roles=roles)
         now = BASE + 1
         with db:
             db.execute("UPDATE social_db_schedule SET next_poll_ms=? WHERE chat_id='P3-00000'", (now,))
@@ -87,10 +113,10 @@ def contention():
         return {"wake_preempted_due": True, "duplicate_wakes_merged": True, "overdue_promoted": True}
 
 
-def benchmark(size, seconds):
+def benchmark(size, seconds, *, roles=True):
     with closing(Archive(":memory:")) as store:
         db = store.db
-        seed(db, size)
+        seed(db, size, roles=roles)
         groups = {
             f"P{p}": n
             for p, n in db.execute("SELECT priority,count(*) FROM social_db_schedule GROUP BY priority")
@@ -114,6 +140,7 @@ def benchmark(size, seconds):
                 0
             ] == size - MIX[4] * (size // 500)
         return {
+            "profile": "roles" if roles else "legacy",
             "contacts": size,
             "seconds": seconds,
             "initial_queues": groups,
@@ -138,12 +165,13 @@ def main():
         "--sizes", type=int, choices=(500, 1000, 5000), nargs="+", default=[500, 1000, 5000]
     )
     parser.add_argument("--seconds", type=int, default=3900, help="simulated duration, 30 to 6000 s")
+    parser.add_argument("--legacy", action="store_true", help="simulate the 1.9.0 profile")
     args = parser.parse_args()
     if not 30 <= args.seconds <= 6000:
         parser.error("select a duration between 30 and 6000 s")
-    print(json.dumps({"contention": contention()}), flush=True)
+    print(json.dumps({"contention": contention(roles=not args.legacy)}), flush=True)
     for size in args.sizes:
-        print(json.dumps(benchmark(size, args.seconds)), flush=True)
+        print(json.dumps(benchmark(size, args.seconds, roles=not args.legacy)), flush=True)
 
 
 if __name__ == "__main__":

@@ -125,6 +125,7 @@ def main():
         p / "scripts/social_report.py": (here / "profile/social_report.py").read_bytes(),
         p / "scripts/social_analyze.py": (here / "profile/social_analyze.py").read_bytes(),
         p / "scripts/social_plan.py": (here / "profile/social_plan.py").read_bytes(),
+        p / "scripts/social_evening.py": (here / "profile/social_evening.py").read_bytes(),
         p / "scripts/social_extract.py": (here / "profile/social_extract.py").read_bytes(),
         p / "scripts/social_ops.py": (here / "profile/social_ops.py").read_bytes(),
         p / "scripts/setup_telegram.py": (here / "setup_telegram.py").read_bytes(),

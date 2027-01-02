@@ -3,7 +3,7 @@
 import time
 from collections import defaultdict
 
-from . import social_buffer
+from . import social_buffer, social_grants
 from .followup_rules import RELATIONS, resolve_intake
 from .followup_store import EVENTS, connect
 from .social_triage import ROUTES, overview
@@ -40,10 +40,42 @@ HOOKS = {
 MODES = {"ensure_reminder": "simulated", "sync_completion": "reserved"}
 
 
+def digest(db, day=None, *, private=False):
+    """Only the owner control page loads raw evidence for a proposed reminder."""
+    from . import social_digest
+
+    result = social_digest.overview(db, day=day, private=private)
+    if social_buffer.role_enabled(db):
+        from . import social_evening
+
+        evening = social_evening.overview(db, day=result["day"], private=private)
+        keys = ("id", "role", "kind", "state", "due_ms", "last_ms")
+        if private:
+            keys += ("alias", "title")
+        result["evening"] = {
+            "day": evening["day"],
+            "enabled": evening["enabled"],
+            "plans": [{key: item.get(key) for key in keys} for item in evening["plans"]],
+        }
+    return result
+
+
 def project(data):
     users, events, actions, hooks, flows = [], [], [], {}, []
     with connect(data / "archive.sqlite3") as db:
         buffered = social_buffer.enabled(db)
+        roles = social_buffer.role_enabled(db)
+        now = time.time_ns() // 1_000_000
+        grants = defaultdict(list)
+        if roles:
+            for grant in social_grants.overview(db, now)["grants"]:
+                if grant["state"] == "active":
+                    grants[grant["person_id"]].append(
+                        {
+                            key: grant[key]
+                            for key in ("execution", "effective_capabilities", "effective_wait_minutes")
+                        }
+                    )
         groups = [r[0] for r in db.execute("SELECT name FROM tags ORDER BY rowid")]
         analysis = overview(db, limit=100)
         linked = defaultdict(list)
@@ -103,6 +135,8 @@ def project(data):
             ).fetchall()
             mode = resolve_intake({r[1] for r in tags})
             progress = social_buffer.progress(db, uid) if buffered else None
+            if progress and progress["mode"] == "leader":
+                progress["leader_allowed"] = social_buffer.leader_allowed(db, uid, now)
             silent = bool(muted or any(r[2] for r in tags))
             users.append(
                 {
@@ -112,7 +146,12 @@ def project(data):
                     "excluded": mode == "excluded",
                     "intake_mode": mode,
                     "analysis_progress": progress,
-                    "report_allowed": (not buffered or progress["mode"] == "close")
+                    **({"active_rules": grants[uid]} if roles else {}),
+                    "report_allowed": (
+                        not buffered
+                        or progress["mode"] == "close"
+                        or progress.get("leader_allowed", False)
+                    )
                     and mode != "excluded"
                     and not silent,
                     "relations": [r[0] for r in tags if r[1] in RELATIONS],
@@ -120,7 +159,9 @@ def project(data):
                     "pending": n,
                 }
             )
-        aliases = {u["person_id"]: u["alias"] for u in users if u["intake_mode"] == "planning"}
+        aliases = {
+            u["person_id"]: u["alias"] for u in users if not roles and u["intake_mode"] == "planning"
+        }
         for uid, e, a, h, delay, muted in db.execute("""SELECT person_id,event_id,action_id,handler,
                 wait_ms,muted FROM resolved_subscriptions JOIN event_actions USING(event_id)
                 JOIN actions USING(action_id) ORDER BY person_id,event_id,action_id"""):
@@ -140,6 +181,7 @@ def project(data):
         "users": users,
         "groups": groups,
         "buffer_enabled": buffered,
+        "role_enabled": roles,
         "analysis": analysis,
         "events": events,
         "actions": actions,
@@ -165,6 +207,7 @@ def snapshot(data):
                 "同学",
                 "一般朋友",
                 "特别好友",
+                "领导",
                 "家人",
                 "伴侣",
                 "商家",

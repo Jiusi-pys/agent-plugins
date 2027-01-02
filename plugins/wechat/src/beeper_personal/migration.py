@@ -140,7 +140,7 @@ def _create(db):
 
 def _ensure_groups(db):
     """Add missing V2 group definitions only. Never rename a tag or change any assignments."""
-    groups = {**TRIAGE_GROUPS, "friend": "一般朋友", "close_friend": "特别好友"}
+    groups = {**TRIAGE_GROUPS, "friend": "一般朋友", "close_friend": "特别好友", "leader": "领导"}
     tags = dict(db.execute("SELECT tag_id,name FROM tags"))
     if groups.items() <= tags.items():
         return

@@ -37,7 +37,8 @@ phase 为提及 mention、邀约 proposed、要求办事或提问 requested、�
 不确定 tentative、改期 reschedule、取消 cancelled、本人已办妥 completed。同一件事只提取一次，最多四件。
 “今晚八点玩游戏吗”算 proposed，不另建 question。“不一定、再看、可能”均不是答应。“我已看见”不代表完成。
 对方说好不能代表本人答应。接受、办妥、拒绝、改期、取消都要引用唯一匹配的未结事件 ref，否则不提取。
-首次邀约 ref=null。继续补充同一安排（包括单独补时间）沿用同类事件 id 和 proposed。不同日期的独立邀约不要合并。
+明确要求本人交付资料、办事或出席会议按对应 kind 和 requested 处理。首次独立交办 ref=null。
+同类交办即使截止相同或都未给时间，也要区分不同工作。重提交办要引用对应事件。首次邀约 ref=null。继续补充同一安排（包括单独补时间）沿用同类事件 id 和 proposed。不同日期的独立邀约不要合并。
 本人答应原约时引用同类唯一未结事件，若另提不同时间则为 reschedule。单纯提及游戏不等于发出游戏邀约。
 due_ms 只能照抄最新消息的 clock_ms；当本人接受原约而没有新时间时，可取对应事件的 proposed_ms 或 due_ms。
 其余均 null，不计算或猜时间。evidence 为真实消息 msg_pk 数组，必须包含最后一条；相关上下文在窗口内时一并引用。

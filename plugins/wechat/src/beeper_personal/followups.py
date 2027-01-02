@@ -543,6 +543,12 @@ def process_message(db, msg_pk, now_ms, *, selected=None):
         for item in items:
             _recheck(db, item, now_ms)
         return
+    from . import social_buffer
+
+    if social_buffer.role_enabled(db):
+        # The role engine owns incoming messages and replies. Human-created
+        # follow-ups remain available and edits still invalidate old evidence.
+        return
     if row["is_sender"] is None or row["kind"] in ("REACTION", "NOTICE", None):
         return
     if db.execute("SELECT 1 FROM episode_messages WHERE msg_pk=?", (msg_pk,)).fetchone():
