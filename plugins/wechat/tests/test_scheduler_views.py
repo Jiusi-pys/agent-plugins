@@ -9,7 +9,7 @@ import test_management_tools as tools
 from starlette.testclient import TestClient
 from test_mcp import READER, WRITER, call
 
-from beeper_personal import social_poll, social_web
+from beeper_personal import social_buffer, social_lifecycle, social_scheduler, social_web
 from beeper_personal.followup_store import milliseconds
 
 archive = tools.archive
@@ -28,21 +28,20 @@ def owner(archive, monkeypatch):
 
 @pytest.fixture
 def projected(archive):
-    # Generate a completed idle check, then an overdue queue entry for a pending edit.
-    start = milliseconds() // 1000 - 60
+    # A completed DB check followed by a second wake, with an overdue P0 target.
+    start = milliseconds() - 60_000
     with closing(sqlite3.connect(archive)) as db:
+        db.row_factory = sqlite3.Row
         with db:
-            social_poll.ensure(db)
-        poll = social_poll.Poll(db)
-        poll.tick(start * 1000)
-        key = ("a", "d")
-        assert poll.start(key, start)
-        poll.end(key, start * 1000, "ok")
+            social_lifecycle.enable(db, start - 120_000)
+            social_buffer.ensure(db, start)
+            social_scheduler.ensure(db, start)
+            social_scheduler.wake(db, "a", "d", start)
+        social_scheduler.tick(db, start)
         with db:
-            db.execute("INSERT INTO social_poll_pending VALUES ('a','d','1',1)")
-        poll.tick((start + 40) * 1000)
+            social_scheduler.wake(db, "a", "d", start + 1000)
         yield
-        assert db.execute("SELECT count(*) FROM social_check_log").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM social_db_checks").fetchone()[0] == 1
 
 
 def test_disabled_scheduler_snapshot_is_passive(owner):
@@ -58,7 +57,7 @@ def test_scheduler_console_access_and_read_only_api(owner, projected, monkeypatc
     api = owner.get("/api/scheduler")
     assert api.status_code == 200 and api.headers["cache-control"] == "no-store"
     data = api.json()
-    assert data["rows"][0]["alias"] == "同名" and data["rows"][0]["priority"] == "P1"
+    assert data["rows"][0]["alias"] == "同名" and data["rows"][0]["priority"] == "P0"
     assert data["queued"] == data["overdue"] == 1
     assert data["recent"][0]["alias"] == "同名" and data["checks_hour"] == 1
     assert "csrf" not in data and "历史正文" not in api.text
@@ -78,12 +77,21 @@ def test_scheduler_tool_is_minimal_and_explicit(archive, projected, token):
         assert set(summary) == {"scheduler"}
         overview = summary["scheduler"]
         assert overview["tracked"] == overview["queued"] == overview["overdue"] == 1
-        assert [q["wait_seconds"] for q in overview["queues"]] == [1, 3, 8, 30, 120, 300]
+        assert [q["wait_seconds"] for q in overview["queues"]] == [1, 5, 30, 120, None]
+        assert [q["interval_seconds"] for q in overview["queues"]] == [30, 300, 1800, 3600, None]
+        assert overview["strategy"] == "database" and overview["source"] == "sqlite"
         assert {"personal", "rows", "recent"}.isdisjoint(overview)
         personal = call(client, RULES, token, scheduler=True, person_id="p")
         row = personal["scheduler"]["personal"]
-        assert row["priority"] == "P1" and row["wait_seconds"] == 3 and row["interval_seconds"] == 15
+        assert row["priority"] == "P0" and row["wait_seconds"] == 1 and row["interval_seconds"] == 30
         assert row["status"] == "queued" and row["overdue"]
+        assert row["mode"] == "close" and row["latest_message_ms"] == 300
+        assert row["last_analyzed_ms"] is None and row["last_analyzed_message_ms"] is None
+        assert "analysis_state" in row
+        assert not ({"latest_pk", "analyzed_pk"} & row.keys())
+        compat = call(client, RULES, token, person_id="p")
+        assert compat["lifecycle"]["poll"]["personal"]["priority"] == "P0"
+        assert compat["lifecycle"]["poll"]["queues"][-1]["interval_seconds"] is None
         assert not any(
             key in json.dumps(personal, ensure_ascii=False)
             for key in ("person_id", "account_id", "chat_id", "sender_id", "同名", "历史正文", "alias")

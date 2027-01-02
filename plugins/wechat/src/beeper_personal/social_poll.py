@@ -6,7 +6,8 @@ reuse chats.last_sync: history scans and continuation pages also update it.
 
 import time
 
-from . import social_scheduler as schedule
+from . import legacy_scheduler as schedule
+from . import social_buffer
 
 INTERVAL = schedule.INTERVALS[2]
 MAX_AGE_MS = 45_000
@@ -65,8 +66,29 @@ _VERIFIED = """FROM social_polls p
         WHERE h.account_id=p.account_id AND h.chat_id=p.chat_id)"""
 
 
+def request(db, account, chat, now):
+    # A single verification slot per chat. Business checks never invoke HTTP themselves.
+    if not social_buffer.enabled(db) or not _online(db, now):
+        return
+    key = (account, chat)
+    if db.execute(
+        """SELECT 1 FROM social_schedule WHERE account_id=? AND chat_id=?
+        AND queued_ms IS NULL AND started_ms IS NULL AND coalesce(retry_ms,0)<=?
+        AND NOT EXISTS (SELECT 1 FROM social_polls WHERE account_id=? AND chat_id=? AND attempt_ms>?)""",
+        (*key, now, *key, now - 5000),
+    ).fetchone():
+        schedule.enqueue(db, key, now, "Apple 执行前核验")
+
+
 def fresh(db, account_id, chat_id, since_ms, now_ms):
     if not enabled(db) or not _online(db, now_ms):
+        return False
+    if (
+        social_buffer.enabled(db)
+        and db.execute(
+            "SELECT 1 FROM social_ingress WHERE account_id=? AND chat_id=?", (account_id, chat_id)
+        ).fetchone()
+    ):
         return False
     return bool(
         db.execute(
@@ -77,26 +99,52 @@ def fresh(db, account_id, chat_id, since_ms, now_ms):
 
 
 def stats(db, now_ms=None):
+    """Count local checks separately from the remote freshness certificates."""
+    from . import social_scheduler
+
     now_ms = time.time_ns() // 1_000_000 if now_ms is None else now_ms
     active = enabled(db)
     online = active and _online(db, now_ms)
-    tracked, checked = (
-        db.execute("SELECT count(*),max(checked_ms) FROM social_polls").fetchone()
-        if active
-        else (0, None)
+    local = social_scheduler.enabled(db)
+    verify_scope = (
+        """ AND EXISTS (SELECT 1 FROM social_db_schedule q
+        WHERE q.account_id=p.account_id AND q.chat_id=p.chat_id)"""
+        if local
+        else ""
     )
+    if local and social_buffer.enabled(db):
+        verify_scope += """ AND NOT EXISTS (SELECT 1 FROM social_ingress h
+            WHERE h.account_id=p.account_id AND h.chat_id=p.chat_id)"""
     verified = (
-        db.execute("SELECT count(*) " + _VERIFIED, (now_ms - MAX_AGE_MS, now_ms)).fetchone()[0]
+        db.execute(
+            "SELECT count(*) " + _VERIFIED + verify_scope, (now_ms - MAX_AGE_MS, now_ms)
+        ).fetchone()[0]
         if online
         else 0
     )
     extra = {}
-    if active and _has(db, "social_schedule"):
-        queued, overdue = schedule.backlog(db, now_ms)
-        extra = {"strategy": "adaptive", "queued": queued, "overdue": overdue}
+    if local:
+        tracked, checked = db.execute(
+            "SELECT count(*),max(last_checked_ms) FROM social_db_schedule"
+        ).fetchone()
+        queued, overdue = social_scheduler.backlog(db, now_ms)
+        extra = {
+            "strategy": "database",
+            "source": "sqlite",
+            "queued": queued,
+            "overdue": overdue,
+            "last_verified_ms": db.execute("SELECT max(checked_ms) FROM social_polls").fetchone()[0],
+        }
+    elif active:
+        tracked, checked = db.execute("SELECT count(*),max(checked_ms) FROM social_polls").fetchone()
+        if _has(db, "social_schedule"):
+            queued, overdue = schedule.backlog(db, now_ms)
+            extra = {"strategy": "adaptive", "queued": queued, "overdue": overdue}
+    else:
+        tracked, checked = 0, None
     return {
         **extra,
-        "interval_seconds": INTERVAL,
+        "interval_seconds": None if local else INTERVAL,
         "enabled": active,
         "online": online,
         "tracked": tracked,
@@ -107,6 +155,13 @@ def stats(db, now_ms=None):
 
 class Poll(schedule.Dispatch):
     """Share the reader, account checks and pagination machinery with the archive."""
+
+    def tick(self, now):
+        if social_buffer.enabled(self.db):
+            from .social_transport import tick
+
+            return tick(self, now)
+        return super().tick(now)
 
     def invalidate(self, key, ids=(), *, now_ms):
         if enabled(self.db):
@@ -206,10 +261,25 @@ class Poll(schedule.Dispatch):
                 (mid, canonical, *key),
             )
 
-    def resolved(self, key, mid):
+    def resolved(self, key, mid, *, version=None):
         if not enabled(self.db):
             return False
         with self.db:
+            if social_buffer.enabled(self.db):
+                if not self.db.in_transaction:
+                    self.db.execute("BEGIN IMMEDIATE")
+                if (
+                    version is not None
+                    and self.db.execute(
+                        "SELECT 1 FROM social_ingress WHERE account_id=? AND chat_id=? AND message_id=? AND changed_ms!=?",
+                        (*key, mid, version),
+                    ).fetchone()
+                ):
+                    return False
+                self.db.execute(
+                    "DELETE FROM social_ingress WHERE account_id=? AND chat_id=? AND message_id=?",
+                    (*key, mid),
+                )
             self.db.execute(
                 """DELETE FROM social_poll_pending
                 WHERE account_id=? AND chat_id=? AND message_id=?""",
@@ -248,5 +318,8 @@ class Poll(schedule.Dispatch):
 
 
 def scheduler(db, person_id=None, *, private=False, now_ms=None):
+    from . import social_scheduler
+
     now = time.time_ns() // 1_000_000 if now_ms is None else now_ms
-    return schedule.summary(db, person_id, private, now, stats(db, now))
+    backend = social_scheduler if social_scheduler.enabled(db) else schedule
+    return backend.summary(db, person_id, private, now, stats(db, now))

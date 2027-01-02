@@ -140,16 +140,17 @@ def _create(db):
 
 def _ensure_groups(db):
     """Add missing V2 group definitions only. Never rename a tag or change any assignments."""
+    groups = {**TRIAGE_GROUPS, "friend": "一般朋友", "close_friend": "特别好友"}
     tags = dict(db.execute("SELECT tag_id,name FROM tags"))
-    if TRIAGE_GROUPS.items() <= tags.items():
+    if groups.items() <= tags.items():
         return
     db.executemany(
         "INSERT INTO tags(tag_id,name) VALUES(?,?) ON CONFLICT DO NOTHING",
-        TRIAGE_GROUPS.items(),
+        groups.items(),
     )
     tags = dict(db.execute("SELECT tag_id,name FROM tags"))
-    if not TRIAGE_GROUPS.items() <= tags.items():
-        raise RuntimeError("An existing tag conflicts with the merchant or stranger group")
+    if not groups.items() <= tags.items():
+        raise RuntimeError("An existing tag conflicts with a social group")
 
 
 def _ensure_plan(db):

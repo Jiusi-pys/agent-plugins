@@ -47,6 +47,8 @@ async def check():
         rules = result.structuredContent
         modes = {
             "classmate": "notify_only",
+            "friend": "notify_only",
+            "close_friend": "notify_only",
             "family": "planning",
             "partner": "planning",
             "merchant": "excluded",
@@ -58,7 +60,7 @@ async def check():
             or lifecycle["audit"]["path"] != "/audit"
             or lifecycle["audit"]["automatic_writes"] != lifecycle["automatic_writes"]
             or lifecycle["mode"] != ("apple" if lifecycle["automatic_writes"] else "simulation")
-            or lifecycle["poll"].get("strategy") != "adaptive"
+            or lifecycle["poll"].get("strategy") != "database"
         ):
             raise RuntimeError("Unexpected lifecycle policy")
         print("Context worker alive:", lifecycle.get("worker_alive"), lifecycle["mode"])
@@ -70,10 +72,10 @@ async def check():
             not stats["enabled"]
             or "rows" in stats
             or [(q["interval_seconds"], q["wait_seconds"]) for q in stats["queues"]]
-            != [(0, 1), (15, 3), (30, 8), (120, 30), (900, 120), (3600, 300)]
+            != [(30, 1), (300, 5), (1800, 30), (3600, 120), (None, None)]
         ):
             raise RuntimeError("Unexpected scheduler policy")
-        print("Adaptive check queues:", len(stats["queues"]), "tracked:", stats["tracked"])
+        print("Database check queues:", len(stats["queues"]), "tracked:", stats["tracked"])
         policy = rules["inbox_policy"]
         if (
             policy["relation_modes"] != modes

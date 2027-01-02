@@ -48,11 +48,13 @@ DDL = """CREATE TABLE IF NOT EXISTS social_triage(
 
 def enable(db, now):
     """An explicit local opt-in. Never enqueue archived history on install/restart."""
+    from . import social_digest
     from .social_lifecycle import enable as enable_context
 
     with transaction(db):
         db.execute(DDL)
         enable_context(db, now)
+        social_digest.ensure(db)
         ensure_received_mode(db)
         db.execute("CREATE INDEX IF NOT EXISTS social_ready ON social_triage(state,next_ms)")
         db.execute("CREATE INDEX IF NOT EXISTS social_notice ON social_triage(notice,notice_ms)")
@@ -244,7 +246,7 @@ def _handled(db, pk):
 
 
 def decide_one(db, *, analyze=None, clock=milliseconds):
-    from . import social_audit
+    from . import social_audit, social_buffer
 
     now = clock()
     with transaction(db):
@@ -257,7 +259,11 @@ def decide_one(db, *, analyze=None, clock=milliseconds):
             return False
         pk, attempt = job["msg_pk"], job["attempts"] + 1
         initial = _data(db, job)
-        if initial is None or _handled(db, pk):
+        if (
+            initial is None
+            or _handled(db, pk)
+            or (social_buffer.enabled(db) and not social_buffer.can_analyze(db, pk))
+        ):
             _finish(db, pk, now, "skipped")
             return True
         if analyze is None and social_audit.enabled(db):
@@ -310,8 +316,10 @@ def decide_one(db, *, analyze=None, clock=milliseconds):
 
 
 def _notice(db, job, now):
-    from . import social_audit
+    from . import social_audit, social_buffer
 
+    if social_buffer.enabled(db) and not social_buffer.can_analyze(db, job["msg_pk"]):
+        return None
     info = _data(db, job)
     if not info or info[2] or job["reason"] not in REASONS:
         return None

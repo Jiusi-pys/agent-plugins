@@ -3,6 +3,7 @@
 import time
 from collections import defaultdict
 
+from . import social_buffer
 from .followup_rules import RELATIONS, resolve_intake
 from .followup_store import EVENTS, connect
 from .social_triage import ROUTES, overview
@@ -42,6 +43,7 @@ MODES = {"ensure_reminder": "simulated", "sync_completion": "reserved"}
 def project(data):
     users, events, actions, hooks, flows = [], [], [], {}, []
     with connect(data / "archive.sqlite3") as db:
+        buffered = social_buffer.enabled(db)
         groups = [r[0] for r in db.execute("SELECT name FROM tags ORDER BY rowid")]
         analysis = overview(db, limit=100)
         linked = defaultdict(list)
@@ -100,6 +102,7 @@ def project(data):
                 (uid,),
             ).fetchall()
             mode = resolve_intake({r[1] for r in tags})
+            progress = social_buffer.progress(db, uid) if buffered else None
             silent = bool(muted or any(r[2] for r in tags))
             users.append(
                 {
@@ -108,7 +111,10 @@ def project(data):
                     "tags": [r[0] for r in tags],
                     "excluded": mode == "excluded",
                     "intake_mode": mode,
-                    "report_allowed": mode != "excluded" and not silent,
+                    "analysis_progress": progress,
+                    "report_allowed": (not buffered or progress["mode"] == "close")
+                    and mode != "excluded"
+                    and not silent,
                     "relations": [r[0] for r in tags if r[1] in RELATIONS],
                     "muted": silent,
                     "pending": n,
@@ -133,6 +139,7 @@ def project(data):
     return {
         "users": users,
         "groups": groups,
+        "buffer_enabled": buffered,
         "analysis": analysis,
         "events": events,
         "actions": actions,
@@ -154,7 +161,18 @@ def snapshot(data):
         "flows": len(view["flows"]),
         "tags": {
             tag: sum(tag in u["tags"] for u in rows)
-            for tag in ("同学", "家人", "伴侣", "商家", "陌生人", "课程小组", "共同安排", "静默")
+            for tag in (
+                "同学",
+                "一般朋友",
+                "特别好友",
+                "家人",
+                "伴侣",
+                "商家",
+                "陌生人",
+                "课程小组",
+                "共同安排",
+                "静默",
+            )
         },
         "paths": {e: sum(f["event_id"] == e for f in view["flows"]) for e in EVENTS},
         "subscriptions": {

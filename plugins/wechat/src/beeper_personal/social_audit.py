@@ -322,7 +322,7 @@ def approved_plan(db, job, allowed):
     r = _input(db, pk)
     if not r or not r["valid"] or r["person_id"] != job["person_id"] or r["direction"] != "peer":
         return False
-    if r["state"] in ("queued", "running"):
+    if r["state"] in ("buffered", "queued", "running"):
         return None
     data = _load(db, pk, "live")
     if not data or data["version"] != POLICY or data["engine"] != "model":
@@ -558,9 +558,10 @@ def _outcomes(db, r, detail):
                         + {
                             "answered": "本人已回复。",
                             "expired": "已过期。",
+                            "merged": "仍有未完成的原项，保留原提醒。",
                             "blocked": "授权复核未通过。",
                             "withdrawn": "来信已撤回。",
-                            "notified": "已按首条处理，不重复建项。",
+                            "notified": "同轮已有提醒请求，不重复建项。",
                             "failed": "首条提醒创建失败。",
                             "quota": "已达当日授权配额。",
                         }.get(win["state"], "等待到点复查。"),
@@ -611,7 +612,7 @@ def inspect(db, mode=None, msg_pk=None):
     available = {"live": 0, "replay": 0}
     if enabled(db):
         available["live"] = db.execute(
-            "SELECT count(*) FROM social_inputs WHERE state='done'"
+            "SELECT count(*) FROM social_inputs WHERE state IN ('done','local')"
         ).fetchone()[0]
         available["replay"] = db.execute(
             "SELECT count(*) FROM social_audits WHERE mode='replay'"
@@ -626,7 +627,7 @@ def inspect(db, mode=None, msg_pk=None):
     }
     if not available[mode]:
         return result
-    criteria = "i.state='done'" if mode == "live" else "x.msg_pk IS NOT NULL"
+    criteria = "i.state IN ('done','local')" if mode == "live" else "x.msg_pk IS NOT NULL"
     query = f"""SELECT i.*,p.alias,m.text,m.kind,m.deleted,m.edited_at,x.recorded_ms,
         json_extract(x.data,'$.engine') AS decision_engine,
         json_extract(x.data,'$.proposal.intent') AS intent FROM social_inputs i

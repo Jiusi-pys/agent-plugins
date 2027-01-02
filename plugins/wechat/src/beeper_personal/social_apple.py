@@ -16,8 +16,8 @@ from datetime import datetime
 from pathlib import Path
 
 from . import apple_actions as apple
+from . import social_buffer, social_poll
 from . import social_grants as grants
-from . import social_poll
 from .followup_rules import MINUTE, ZONE
 
 
@@ -70,7 +70,12 @@ def _source(db, job, now):
     return r, g
 
 
-def _check(db, job, now):
+def alarm(db, now):
+    margin = apple.DELIVERY_MS + 1000 if social_buffer.enabled(db) else MINUTE
+    return (now + margin) // 1000 * 1000
+
+
+def _check(db, job, now, *, claiming=True):
     """No stale timers, inferred recipients, arbitrary titles or unrelated checkmarks."""
     cap = job["capability"]
     r, g = _source(db, job, now)
@@ -83,7 +88,10 @@ def _check(db, job, now):
         ):
             return "withdrawn"
         return "blocked"
-    if not job["created_ms"] <= now <= job["created_ms"] + 15 * MINUTE:
+    sliding = social_buffer.enabled(db)
+    if now < job["created_ms"] or (
+        (not sliding or cap == "game.create") and now > job["created_ms"] + 15 * MINUTE
+    ):
         return "expired"
     if db.execute(
         """SELECT 1 FROM social_inputs WHERE account_id=? AND chat_id=?
@@ -93,6 +101,8 @@ def _check(db, job, now):
         return "wait"
     barrier = r["ts"]
     if cap == "game.create":
+        if sliding and not social_buffer.can_analyze(db, r["msg_pk"]):
+            return "blocked"
         event = db.execute(
             """SELECT * FROM social_events WHERE id=? AND person_id=? AND account_id=?
             AND chat_id=? AND bound_ms=? AND kind='game' AND phase='accepted' AND due_ms=?""",
@@ -118,7 +128,7 @@ def _check(db, job, now):
             return "expired"
         if db.execute(
             """SELECT 1 FROM social_inputs WHERE account_id=? AND chat_id=? AND valid=1
-            AND state IN ('queued','running')""",
+            AND state IN ('buffered','queued','running')""",
             (r["account_id"], r["chat_id"]),
         ).fetchone():
             return "wait"
@@ -152,11 +162,19 @@ def _check(db, job, now):
             ):
                 return "blocked"
             barrier = w["due_ms"]
-            if now > barrier + 15 * MINUTE or grants.quiet(g, now + MINUTE, cap):
+            if social_buffer.enabled(db):
+                if social_buffer.has_unfinished(db, r["person_id"], w["id"]):
+                    return "blocked"
+                barrier = max(barrier, social_buffer.gated_due(db, r, now))
+                if now < barrier:
+                    return "wait"
+            if now > barrier + 15 * MINUTE or grants.quiet(g, alarm(db, now), cap):
                 return "expired"
         elif w["state"] != "answered" or w["reply_pk"] != r["msg_pk"] or not _original(db, job):
             return "review"
     if not social_poll.fresh(db, r["account_id"], r["chat_id"], barrier, now):
+        if claiming:
+            social_poll.request(db, r["account_id"], r["chat_id"], now)
         return "wait"
     day = datetime.fromtimestamp(now / 1000, ZONE).date().isoformat()
     if job["charged_day"] is not None:
@@ -169,7 +187,7 @@ def _check(db, job, now):
         ).fetchone()[0]
         >= g["daily_cap"]
     ):
-        return "quota"
+        return "wait" if sliding and cap == "reply.complete" else "quota"
     return "ready"
 
 
@@ -227,7 +245,7 @@ def sync(db, now):
             if job["state"] != "apple_pending":
                 _state(db, job["id"], "unknown", now)
                 continue
-            decision = _check(db, job, now)
+            decision = _check(db, job, now, claiming=False)
             if decision not in ("ready", "wait"):
                 _state(db, job["id"], decision, now)
         elif state in ("dispatched", *apple.RESULTS) and "due_ms" in status:
@@ -276,7 +294,8 @@ def _handoff(data, db, actions, job, poll, now):
         if not alias.strip() or not label.isprintable() or len(label) > 200:
             _state(db, job["id"], "review", now)
             return None
-        due = (now + MINUTE) // 1000 * 1000 if cap == "reply.create" else job["due_ms"]
+        # Allow for Mac delivery and an absolute EventKit alarm after the 5 minute gate.
+        due = alarm(db, now) if cap == "reply.create" else job["due_ms"]
     expiry = now + apple.DELIVERY_MS
     if op == "create":
         expiry = min(due, expiry)

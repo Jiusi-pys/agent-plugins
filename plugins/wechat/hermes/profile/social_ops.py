@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
+from pydantic import StrictBool
 
 HOME = Path.home()
 LOCAL = HOME / ".local/state/beeper-personal"
@@ -62,6 +63,7 @@ def social_health() -> dict:
         "social-tick.service",
         "social-triage.service",
         "social-context.service",
+        "social-digest.service",
     ]
     states = systemctl("is-active", *["beeper-personal-" + n for n in names]).splitlines()
     result["services"] = dict(zip(names, states)) if len(states) == len(names) else {"state": "unknown"}
@@ -124,13 +126,27 @@ def social_health() -> dict:
 
 
 @SERVER.tool(annotations=READ)
-def social_decisions(msg_pk: int | None = None, limit: int = 10) -> dict:
-    """本人询问时按共治记录编号或最近来信查识别、动作、Hook、上报和关联事项。没有原文。"""
+def social_decisions(
+    msg_pk: int | None = None,
+    limit: int = 10,
+    digest: StrictBool = False,
+    day: str | None = None,
+) -> dict:
+    """本人询问时按共治记录编号或最近来信查识别、动作、Hook、上报和关联事项。没有原文。
+    digest=true 只查脱敏日报，日期 day 可选（北京时间 YYYY-MM-DD）。不发送日报，不代替本人反馈。"""
     from beeper_personal.followup_store import connect, positive
     from beeper_personal.social_lifecycle import overview as lifecycle
     from beeper_personal.social_triage import overview
 
     with connect(LOCAL / "archive.sqlite3") as db:
+        if digest:
+            from beeper_personal import social_digest
+
+            if msg_pk is not None:
+                raise ValueError("日报不能和消息编号合用")
+            return {"digest": social_digest.overview(db, day=day)}
+        if day is not None:
+            raise ValueError("仅日报支持指定日期")
         result = overview(
             db, limit=min(positive(limit), 50), pk=positive(msg_pk) if msg_pk is not None else None
         )
@@ -174,6 +190,7 @@ def social_capabilities() -> dict:
                 "decisions",
                 "lifecycle",
                 "scheduler",
+                "digest",
                 "audit",
                 "control",
             )

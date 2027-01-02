@@ -9,6 +9,7 @@ from queue import Empty, Queue
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
+from . import social_buffer, social_transport
 from .archive import NETWORKS, Archive, delivered, recent_cutoff
 from .archive_api import PageNotReady
 from .beeper import BeeperError
@@ -33,8 +34,6 @@ def websocket_events(token, url=WS_URL):
             event = json.loads(payload)
             if not isinstance(event, dict) or event.get("type") == "error":
                 return
-            # Consumers fetch authoritative records over HTTP.
-            event.pop("entries", None)
             yield event
 
 
@@ -100,6 +99,7 @@ class Sync:
                 with self.store.db as db:
                     db.execute("UPDATE accounts SET error='catalog' WHERE account_id=?", (aid,))
                 changed = set()
+            periodic = network != "WeChat" or not self.poll or not social_buffer.enabled(self.store.db)
             rows = self.store.db.execute("SELECT * FROM chats WHERE active=1 AND account_id=?", (aid,))
             for row in rows:
                 key = (aid, row["id"])
@@ -113,7 +113,7 @@ class Sync:
                     or row["catchup"]
                     or row["error"]
                     or row["last_sync"] is None
-                    or now - row["last_sync"] >= HEAD_INTERVAL
+                    or (periodic and now - row["last_sync"] >= HEAD_INTERVAL)
                 ):
                     self.front[key] = None
         available = {a.get("accountID") for a in accounts if a.get("status", "connected") == "connected"}
@@ -213,7 +213,7 @@ class Sync:
                 continue
             canonical = self.poll.canonical(key, mid)
             self.store.delete(key, [canonical])
-            if canonical != mid:
+            if canonical != mid or social_buffer.enabled(self.store.db):
                 self.poll.resolved(key, mid)
                 self.edits.pop((key, mid), None)
 
@@ -221,6 +221,7 @@ class Sync:
         (key, mid), _ = self.edits.popitem(last=False)
         if key in self.keys.get(key[1], ()):
             try:
+                before = social_transport.hints(self.store.db, key)
                 event = mid.startswith("$") and hasattr(self.api, "lookup_event")
                 row = self.api.lookup_event(key[1], mid) if event else self.api.lookup(key[1], mid)
                 if row:
@@ -237,6 +238,10 @@ class Sync:
                             raise BeeperError("Unverified message mapping")
                         if self.poll and self.poll.canonical(key, mid) not in (mid, canonical):
                             raise BeeperError("Inconsistent event mapping")
+                    after = social_transport.hints(self.store.db, key)
+                    if any(before.get(i) != after.get(i) for i in (mid, canonical)):
+                        # A new edit or withdrawal arrived during this HTTP lookup.
+                        return
                     withdrawn = (
                         canonical != mid
                         and self.store.db.execute(
@@ -260,7 +265,7 @@ class Sync:
                         or row.get("isFailed")
                         or (isinstance(status, dict) and status.get("status") == "FAIL_PERMANENT")
                     )
-                    if self.poll and final and self.poll.resolved(key, mid):
+                    if self.poll and final and self.poll.resolved(key, mid, version=before.get(mid)):
                         if key in self.poll.managed:
                             with self.store.db:
                                 self.poll.wake(key, self.store.now() * 1000, "变更已核实")
@@ -280,6 +285,8 @@ class Sync:
         for key, (due, _) in list(self.retries.items()):
             if now >= due and not (self.poll and key in self.poll.managed):
                 self.front[key] = None
+        if self.poll:
+            social_transport.resume(self, now)
         # Prioritize scheduled polls even if an earlier inbound is waiting on the model.
         urgent = self.poll.next_key(self, now) if self.poll else None
         # Periodically allow one edit/legacy/archive operation to make progress.
@@ -383,7 +390,12 @@ def run_sync(api, path, allowed, token):
     inbox_worker = WeChatInbox(store) if "WeChat" in allowed else None
     sync = Sync(store, api, allowed, inbox=inbox_worker)
     inbox = Queue(maxsize=256)
-    threading.Thread(target=events, args=(token, inbox), daemon=True).start()
+    if inbox_worker and social_buffer.enabled(store.db):
+        threading.Thread(
+            target=social_transport.listen, args=(token, inbox, path, events), daemon=True
+        ).start()
+    else:
+        threading.Thread(target=events, args=(token, inbox), daemon=True).start()
     try:
         # Let the initial subscription arrive before starting a reconnect scan.
         # If WS is unavailable the archive still runs in degraded mode.

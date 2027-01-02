@@ -126,12 +126,22 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
     assert call(client, "list_wechat_contacts", READER, offset=1)["next_offset"] is None
     call(client, "get_wechat_contact", READER, person_id="missing", fail=True)
     rules = call(client, "list_wechat_rules", READER)
-    assert set(rules["relation_tags"]) == {"classmate", "family", "partner", "merchant", "stranger"}
+    assert set(rules["relation_tags"]) == {
+        "classmate",
+        "friend",
+        "close_friend",
+        "family",
+        "partner",
+        "merchant",
+        "stranger",
+    }
     policy = rules["inbox_policy"]
     assert policy["relation_modes"] == {
         "family": "planning",
         "partner": "planning",
         "classmate": "notify_only",
+        "friend": "notify_only",
+        "close_friend": "notify_only",
         "merchant": "excluded",
         "stranger": "excluded",
     }
@@ -547,14 +557,22 @@ def test_equal_relations_commutative_idempotent_rule_and_shortest_grace(client, 
     )
 
 
-def test_all_eight_tag_subsets_merge_without_order_or_duplicate_effects(archive):
-    """Exercise the actual writer and SQL projection for all 256 choices."""
+def test_all_ten_tag_subsets_merge_without_order_or_duplicate_effects(archive):
+    """Exercise the actual writer and SQL projection for all 1024 choices."""
     from itertools import combinations
 
     with board.connect(archive, write=True) as db:
         tags = sorted(t[0] for t in db.execute("SELECT tag_id FROM tags"))
-        assert len(tags) == 8
-        relation_ids = {"classmate", "family", "partner", "merchant", "stranger"}
+        assert len(tags) == 10
+        relation_ids = {
+            "classmate",
+            "friend",
+            "close_friend",
+            "family",
+            "partner",
+            "merchant",
+            "stranger",
+        }
         accepted = 0
         for size in range(len(tags) + 1):
             for subset in combinations(tags, size):
@@ -597,4 +615,4 @@ def test_all_eight_tag_subsets_merge_without_order_or_duplicate_effects(archive)
                 rows = db.execute("SELECT * FROM resolved_subscriptions WHERE person_id='p'").fetchall()
                 assert len(rows) == len({r["event_id"] for r in rows})
                 assert all(bool(r["muted"]) == ("silent" in selected) for r in rows)
-        assert accepted == 122
+        assert accepted == 506

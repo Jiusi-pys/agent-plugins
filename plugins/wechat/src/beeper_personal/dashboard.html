@@ -223,7 +223,7 @@ body:has(dialog[open]){overflow:hidden}
       <path d="M30 92v12m-6-6h12m124-81v10m-5-5h10" stroke="#64b69a" stroke-width="3" stroke-linecap="round"/>
     </svg>
     <h2>从第一位联系人开始</h2>
-    <p>家人或伴侣可按订阅自动建立本地事项。仅选同学时按需通知。商家和陌生人不参与分析。历史私聊可手动补记。</p>
+    <p>家人或伴侣可按订阅自动建立本地事项。特别好友不会自动建立本地计划。商家和陌生人不参与分析。历史私聊可手动补记。</p>
     <div class="start"></div>
   </div>
   <div class="guide rule"></div>
@@ -295,7 +295,7 @@ const reasons = {
   split:'拆出独立行动', split_from:'从原行动拆分建立'
 };
 const actors = {user:'本人',engine:'自动识别',reminders:'模拟提醒'};
-const relations = {classmate:'blue', family:'green', partner:'plum', merchant:'amber', stranger:'gray'};
+const relations = {classmate:'blue', friend:'blue', close_friend:'plum', family:'green', partner:'plum', merchant:'amber', stranger:'gray'};
 const kindName = item => item.planned ? '本地计划' : item.kind==='reply' ? '待回复' : '待行动';
 const localStamp = ms => new Date(ms + 8*3600000).toISOString().slice(0,16);
 function date(ms, compact=false) {
@@ -317,11 +317,17 @@ function intakeMode(tags) {
   return selected.some(t=>t.relation_mode==='planning')?'planning':'notify_only';
 }
 const muted = p => p?.muted || data.tags.some(t=>t.muted && p?.tags.includes(t.tag_id));
-function intakeNote(mode,silent) {
+function intakeNote(mode,silent,tags) {
   if(!mode) return '请选择至少一种关系，并核对标签是否兼容。';
   if(mode==='excluded') return '含商家或陌生人标签时，所有来信均不分析、不上报，仍可手动补记。';
+  if(data.buffer_enabled) {
+    const close=mode==='planning' || tags.includes('close_friend');
+    return (close?'AI 逐条分析新消息。':'同学和一般朋友只提醒查看，不调用 AI。')+
+      (mode==='planning'?'可按订阅自动建立本地计划。':'不自动跟进本地计划。')+
+      (silent?'已静默，暂停上报、模拟提醒和自动 Apple 操作。':'最后一条有效来信后 5 分钟未回复时提醒一次，已有未完成项不重复。写入 Apple 需要单独授权。');
+  }
   const local=mode==='planning'?'含家人或伴侣标签，可按合并后的订阅自动建立待回复、待办和本地计划。':
-    '仅选同学时不自动跟进。个人订阅不会扩大自动跟进范围。';
+    '不自动跟进。个人订阅不会扩大自动跟进范围。';
   return local+(silent?'静默时保留本地分析，暂停上报、模拟提醒和自动 Apple 操作。':'重要来信可按需通知本人。');
 }
 function subscriptionInfo(event,tags,choice,wait,custom) {
@@ -614,7 +620,7 @@ function contactList() {
     rows.replaceChildren();
     for (const p of matches) {
       const info=span('',el('b','ellipsis',p.alias),el('small','ellipsis',p.tags.map(tagName).join(' · ') || '未设置标签'));
-      const flag=!intakeMode(p.tags)?pill('待核对','amber'):p.intake_mode==='excluded'?pill('不分析','amber'):p.intake_mode==='notify_only'?pill(muted(p)?'仅分析':'按需通知'):muted(p)?pill('已静默','amber'):icon('right');
+      const flag=!intakeMode(p.tags)?pill('待核对','amber'):p.intake_mode==='excluded'?pill('不分析','amber'):p.intake_mode==='notify_only'?pill(data.buffer_enabled?(muted(p)?'静默':p.tags.includes('close_friend')?'逐条分析':'只提醒查看'):muted(p)?'仅分析':'按需通知'):muted(p)?pill('已静默','amber'):icon('right');
       rows.append(entry(p,info,flag,selected===p,()=>{focusPerson=p.person_id; profile(p);}));
     }
     if (!matches.length) rows.append(blank(data.people.length?'没有匹配的联系人':'尚未绑定联系人',''));
@@ -630,9 +636,9 @@ function profile(p) {
   const badges=box('row');
   for (const t of p.tags) badges.append(pill(tagName(t),Object.hasOwn(relations,t)?relations[t]:'gray'));
   const mode=intakeMode(p.tags) && p.intake_mode, planning=mode==='planning';
-  heading.append(badges,box('banner '+(planning && !muted(p)?'green':'amber'),icon('bell'),intakeNote(mode,muted(p))));
+  heading.append(badges,box('banner '+(planning && !muted(p)?'green':'amber'),icon('bell'),intakeNote(mode,muted(p),p.tags)));
   const rules=box('pad rule stack',el('h3','',planning?'个人规则':'保存的订阅 · 不自动跟进'),
-    box('row spread',span('small','回复宽限'),span('',p.wait_minutes==null?'按事件取标签最短宽限':p.wait_minutes+' 分钟')));
+    box('row spread',span('small','本地订阅宽限'),span('',p.wait_minutes==null?'按事件取标签最短宽限':p.wait_minutes+' 分钟')));
   for (const e of data.events) {
     const choice=p.include.includes(e.event_id)?'on':p.exclude.includes(e.event_id)?'off':'inherit';
     const summary=subscriptionInfo(e,p.tags,choice,p.wait_minutes,p.event_wait_ms);
@@ -778,7 +784,7 @@ function personForm(p) {
     '陌生人与已选标签冲突。移除陌生人可能开启分析，请调整后核对预览再保存。静默标签会保留。',
     box('row',button('只保留陌生人关系',()=>resolveConflict(true)),button('移除陌生人',()=>resolveConflict(false)))));
   conflict.setAttribute('role','alert');
-  body.append(box('split',field('联系人别名',alias),field('个人宽限（分钟）',wait)),
+  body.append(box('split',field('联系人别名',alias),field('本地订阅宽限（分钟）',wait)),
     el('fieldset','',el('legend','','关系标签 · 可多选，至少一项'),identities),
     el('fieldset','',el('legend','','功能标签 · 可选'),features),
     small('陌生人只能与静默标签同选。商家可以与其他熟人关系同选，所有来信均不分析、不上报。'),
@@ -812,7 +818,7 @@ function personForm(p) {
     const mode=intakeMode(tags);
     conflict.hidden=!conflicts(tags);
     warning.className='banner '+(mode==='planning'?'green':'amber');
-    note.textContent=conflict.hidden?intakeNote(mode,muted({tags,muted:mute.checked})):'标签冲突，暂时无法保存。';
+    note.textContent=conflict.hidden?intakeNote(mode,muted({tags,muted:mute.checked}),tags):'标签冲突，暂时无法保存。';
     submit.disabled=!mode || !wait.validity.valid || (!p && !candidate);
     subscriptions.forEach((s,i)=>{
       s.parentElement.querySelector('small').textContent=subscriptionInfo(data.events[i],tags,s.value,wait.value?Number(wait.value):null,p?.event_wait_ms);

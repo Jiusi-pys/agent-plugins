@@ -4,7 +4,7 @@ import logging
 import sqlite3
 from contextlib import contextmanager
 
-from . import social_poll
+from . import social_buffer, social_poll
 from .archive import UPSERT, delivered, normalize, recent_cutoff
 from .beeper import BeeperError
 from .followup_rules import intake_mode
@@ -82,6 +82,7 @@ class WeChatInbox:
             return
         now = self.store.now()
         social = social_poll.enabled(db)
+        buffered = social and social_buffer.enabled(db)
         if social:
             from .social_lifecycle import capture
 
@@ -99,7 +100,14 @@ class WeChatInbox:
             if social:
                 # Same transaction as messages and catch-up cursor. The legacy task queue
                 # may be waiting on a model or may not recognize this edit or withdrawal.
-                capture(db, row, now * 1000)
+                capture(db, row, int(self.store.clock() * 1000))
+                if (
+                    buffered
+                    and not (row["deleted"] or row["edited_at"])
+                    and not social_buffer.can_analyze(db, row["msg_pk"])
+                ):
+                    self.notified.discard(data[:3])
+                    continue
             if not _eligible(db, row):
                 continue
             # Freeze the maximum authority before another arrival can block this chat.
@@ -155,7 +163,7 @@ class WeChatInbox:
         ident = (row["msg_pk"], row["change_key"])
         try:
             record = None
-            if not row["deleted"]:
+            if not row["deleted"] and not social_buffer.enabled(self.db):
                 chat = api.get_chat(row["chat_id"])
                 if (chat.get("network"), chat.get("accountID"), chat.get("type")) != (
                     "WeChat",
@@ -171,7 +179,11 @@ class WeChatInbox:
                 if record:
                     self.db.execute(UPSERT, record)
                 current = self.db.execute("SELECT * FROM messages WHERE msg_pk=?", ident[:1]).fetchone()
-                if _eligible(self.db, current):
+                if _eligible(self.db, current) and (
+                    ident[1] != "initial"
+                    or not social_buffer.enabled(self.db)
+                    or social_buffer.can_analyze(self.db, row["msg_pk"])
+                ):
                     if ident[1] == "initial" and defer(self.db, current, now):
                         return True
                     process_message(self.db, row["msg_pk"], now)

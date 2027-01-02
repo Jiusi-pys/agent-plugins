@@ -32,6 +32,14 @@ INBOX_POLICY = {
         "deduplicate_by": ["message", "action"],
     },
     "default_mode": "notify_only",
+    "analysis_policy": {
+        "close": ["family", "partner", "close_friend"],
+        "review": ["classmate", "friend"],
+        "filter": ["merchant"],
+        "archive": ["stranger"],
+        "wait_from": "last_inbound",
+        "wait_minutes": 5,
+    },
     "exclusion_tags": sorted(TRIAGE_GROUPS),
     "exclusion_scope": "any_tag",
     "personal_includes_grant_planning": False,
@@ -39,7 +47,11 @@ INBOX_POLICY = {
     "muted": {"preserves_local_analysis": True, "report_allowed": False},
     "modes": {
         "planning": {"analyze": True, "may_report": True, "auto_create": ["reply", "task", "plan"]},
-        "notify_only": {"analyze": True, "may_report": True, "auto_create": []},
+        "notify_only": {
+            "analyze": "by_analysis_policy",
+            "may_report": "by_analysis_policy",
+            "auto_create": [],
+        },
         "excluded": {"analyze": False, "may_report": False, "auto_create": []},
     },
 }
@@ -215,7 +227,10 @@ def relationships(db):
                 "tag_wait_ms": waits,
             }
         )
+    from . import social_buffer
+
     return {
+        "buffer_enabled": social_buffer.enabled(db),
         "people": [_person(db, row) for row in db.execute("SELECT * FROM people ORDER BY rowid")],
         "candidates": candidates,
         "tags": [

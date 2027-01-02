@@ -36,6 +36,7 @@ PAGES = (
     "/audit",
     "/lifecycle",
     "/scheduler",
+    "/digest",
     "/capabilities",
     "/control",
 )
@@ -50,6 +51,7 @@ GET_ROUTES = (
     "lifecycle",
     "audit",
     "scheduler",
+    "digest",
 )
 HEADERS = {
     "Cache-Control": "no-store",
@@ -160,6 +162,13 @@ def create_app(data, host, port=PORT):
                 raise ValueError("请核对审计来源和消息编号")
             with connect(data / "archive.sqlite3") as db:
                 return social_audit.inspect(db, mode=mode, msg_pk=int(pk) if pk else None)
+        if route == "digest":
+            from . import social_digest
+
+            if set(params) - {"day"} or len(params.multi_items()) != len(params):
+                raise ValueError("日报只接受一个日期")
+            with connect(data / "archive.sqlite3") as db:
+                return social_digest.overview(db, day=params.get("day"), private=True)
         if route == "scheduler":
             from .social_poll import scheduler
 
@@ -168,11 +177,12 @@ def create_app(data, host, port=PORT):
             with connect(data / "archive.sqlite3") as db:
                 return scheduler(db, private=True)
         if route == "lifecycle":
-            from . import social_lifecycle
+            from . import social_buffer, social_lifecycle
 
             with connect(data / "archive.sqlite3") as db:
                 return {
                     **social_lifecycle.overview(db),
+                    "buffer_enabled": social_buffer.enabled(db),
                     **grants.overview(db, milliseconds()),
                     "apple_ready": bool(_apple_binding(data)),
                     "csrf": csrf,

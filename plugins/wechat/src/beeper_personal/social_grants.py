@@ -179,6 +179,10 @@ def _proposal(db, payload, now_ms, binding):
     wait = payload.get("wait_minutes", 5)
     cap = payload.get("daily_cap", 8)
     night = payload.get("allow_night", False)
+    from . import social_buffer
+
+    if social_buffer.enabled(db) and wait != 5:
+        raise ValueError("数据库调度模式统一使用最后一条来信后 5 分钟")
     if type(wait) is not int or not 1 <= wait <= 10080:
         raise ValueError("等待时间为 1 至 10080 分钟")
     if type(cap) is not int or not 1 <= cap <= 100 or type(night) is not bool:

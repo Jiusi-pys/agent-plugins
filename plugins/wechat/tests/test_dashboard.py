@@ -110,7 +110,8 @@ def test_relationships_view_does_not_read_tasks_and_prevents_stale_saves(archive
             )
 
         state = get()
-        assert set(state) == {"people", "events", "tags", "candidates"}
+        assert set(state) == {"people", "events", "tags", "candidates", "buffer_enabled"}
+        assert state["buffer_enabled"] is False
         assert {t["tag_id"] for t in state["tags"] if t["excludes_triage"]} == {"merchant", "stranger"}
         assert {t["tag_id"] for t in state["tags"] if t["relation_mode"] == "planning"} == {
             "family",

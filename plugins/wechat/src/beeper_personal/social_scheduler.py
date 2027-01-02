@@ -1,393 +1,414 @@
-"""Single-reader durable private-chat check queues. No authority to run actions."""
+"""Durable local check queues. Reads never certify network freshness or grant permission."""
 
 import time
-from dataclasses import dataclass
-from zlib import crc32
 
-from . import social_grants
-from .followup_rules import TRIAGE_EXCLUSIONS
+from . import social_buffer, social_grants
+from .legacy_scheduler import has, signals, targets
 
-# Interval between checks and target time to START an eligible check are independent.
-LABELS = ("即时处理", "紧急跟踪", "事件跟踪", "近期活跃", "普通空闲", "长期休眠")
-INTERVALS = (0, 15, 30, 120, 900, 3600)
-WAITS = (1, 3, 8, 30, 120, 300)
-WAIT_SQL = "CASE lane " + " ".join(f"WHEN {n} THEN {sec * 1000}" for n, sec in enumerate(WAITS)) + " END"
-DAY = 86_400_000
+__all__ = ["backlog", "enabled", "ensure", "signals", "summary", "targets", "tick", "wake"]
+
+LABELS = ("紧急跟踪", "未结事务", "近期活跃", "普通空闲", "长期休眠")
+INTERVALS = (30, 300, 1800, 3600, None)
+WAITS = (1, 5, 30, 120, None)
+WAIT_SQL = (
+    "CASE priority "
+    + " ".join(f"WHEN {p} THEN {wait * 1000}" for p, wait in enumerate(WAITS) if wait is not None)
+    + " END"
+)
 MINUTE = 60_000
+DAY = 86_400_000
 ACTIVE = "phase NOT IN ('declined','cancelled','completed','review','expired')"
 
 
-def ensure(db):
-    # New tables only. Keep existing poll certificates, grants and timers untouched.
-    db.execute("""CREATE TABLE IF NOT EXISTS social_schedule(
+def enabled(db):
+    return has(db, "social_db_schedule")
+
+
+def ensure(db, now_ms):
+    """Called by the owner of the context enable transaction, after social_inputs and timers."""
+    first = not enabled(db)
+    db.execute(f"""CREATE TABLE IF NOT EXISTS social_db_schedule(
         account_id TEXT NOT NULL,chat_id TEXT NOT NULL,person_id TEXT NOT NULL,
-        priority INTEGER NOT NULL CHECK(priority BETWEEN 1 AND 5),reason TEXT NOT NULL,
-        next_poll_ms INTEGER NOT NULL,deadline_ms INTEGER,urgent TEXT,queued_ms INTEGER,
-        started_ms INTEGER,retry_ms INTEGER,last_wait_ms INTEGER,age_ms INTEGER,
-        interrupted INTEGER NOT NULL DEFAULT 0,
-        lane INTEGER GENERATED ALWAYS AS (CASE WHEN urgent IS NULL THEN priority ELSE 0 END) VIRTUAL,
-        PRIMARY KEY(account_id,chat_id),
-        FOREIGN KEY(account_id,chat_id) REFERENCES social_polls ON DELETE CASCADE) WITHOUT ROWID""")
-    db.execute("""CREATE INDEX IF NOT EXISTS schedule_due ON social_schedule(next_poll_ms)
-        WHERE queued_ms IS NULL""")
-    db.execute("""CREATE INDEX IF NOT EXISTS schedule_age ON social_schedule(age_ms)
-        WHERE age_ms IS NOT NULL""")
-    db.execute("""CREATE INDEX IF NOT EXISTS schedule_lane ON social_schedule(lane,queued_ms)
-        WHERE queued_ms IS NOT NULL""")
-    db.execute("""CREATE TABLE IF NOT EXISTS social_check_log(
-        id INTEGER PRIMARY KEY,account_id TEXT NOT NULL,chat_id TEXT NOT NULL,
-        person_id TEXT NOT NULL,priority INTEGER NOT NULL,reason TEXT NOT NULL,at_ms INTEGER NOT NULL,
-        wait_ms INTEGER NOT NULL,duration_ms INTEGER NOT NULL,result TEXT NOT NULL)""")
-    db.execute("CREATE INDEX IF NOT EXISTS check_time ON social_check_log(at_ms)")
+        bound_ms INTEGER NOT NULL,priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 4),
+        reason TEXT NOT NULL,next_poll_ms INTEGER,deadline_ms INTEGER,queued_ms INTEGER,
+        last_checked_ms INTEGER,last_wait_ms INTEGER,dirty INTEGER NOT NULL DEFAULT 0,
+        alarm_ms INTEGER,target_ms INTEGER GENERATED ALWAYS AS (queued_ms+{WAIT_SQL}) VIRTUAL,
+        PRIMARY KEY(account_id,chat_id),FOREIGN KEY(account_id,chat_id) REFERENCES chats ON DELETE CASCADE,
+        CHECK(priority!=4 OR (queued_ms IS NULL AND next_poll_ms IS NULL))) WITHOUT ROWID""")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_due ON social_db_schedule(next_poll_ms)
+                WHERE queued_ms IS NULL AND next_poll_ms IS NOT NULL""")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_alarm ON social_db_schedule(alarm_ms)
+                WHERE alarm_ms IS NOT NULL""")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_ready ON social_db_schedule(priority,queued_ms)
+                WHERE queued_ms IS NOT NULL""")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_recalculate ON social_db_schedule(dirty)
+                WHERE dirty=1""")
+    db.execute("CREATE INDEX IF NOT EXISTS local_person ON social_db_schedule(person_id)")
+    db.execute("""CREATE TABLE IF NOT EXISTS social_db_checks(
+        id INTEGER PRIMARY KEY,person_id TEXT NOT NULL,priority INTEGER NOT NULL,
+        reason TEXT NOT NULL,at_ms INTEGER NOT NULL,wait_ms INTEGER NOT NULL,
+        duration_ms INTEGER NOT NULL,analysis_queued INTEGER NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS local_history ON social_db_checks(at_ms)")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_buffered ON social_inputs(account_id,chat_id,ts)
+        WHERE state='buffered'""")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_analyzing ON social_inputs(account_id,chat_id)
+        WHERE valid=1 AND state IN ('queued','running')""")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_effects ON social_effects(person_id,source_pk)
+        WHERE state IN ('waiting','apple_pending','apple_sent')""")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_open_events ON social_events(account_id,chat_id)
+        WHERE phase NOT IN ('declined','cancelled','completed','review','expired')""")
+    db.execute("""CREATE INDEX IF NOT EXISTS local_followups ON followups(account_id,chat_id)
+        WHERE state='pending' AND stage='active'""")
     db.execute("""CREATE INDEX IF NOT EXISTS schedule_peer ON messages(account_id,chat_id,sender_id)
         WHERE deleted=0 AND is_sender=0""")
-    # A directory change can be the only evidence of a missed WS frame. Do not
-    # let an Apple worker use the old certificate between catalog commit and enqueue.
-    db.execute("""CREATE TRIGGER IF NOT EXISTS schedule_catalog_changed
-        AFTER UPDATE OF last_activity,active,kind ON chats
-        WHEN OLD.last_activity IS NOT NEW.last_activity OR OLD.active IS NOT NEW.active
-          OR OLD.kind IS NOT NEW.kind
-        BEGIN
-          UPDATE social_polls SET checked_ms=NULL
-          WHERE account_id=NEW.account_id AND chat_id=NEW.id;
-          UPDATE social_schedule SET interrupted=1
-          WHERE account_id=NEW.account_id AND chat_id=NEW.id AND started_ms IS NOT NULL;
-        END""")
-    if has(db, "social_events"):
-        db.execute(f"""CREATE INDEX IF NOT EXISTS schedule_events ON social_events(phase,last_ts)
-            WHERE {ACTIVE}""")
+    # Membership changes signal a single roster pass. Do not rescan idle contacts on each tick.
+    for table in ("person_tags", "identities", "chats", "accounts"):
+        for verb in ("INSERT", "DELETE", "UPDATE"):
+            clause = ""
+            if table == "chats" and verb == "UPDATE":
+                clause = "WHEN OLD.active IS NOT NEW.active OR OLD.kind IS NOT NEW.kind"
+            if table == "accounts" and verb == "UPDATE":
+                clause = "WHEN OLD.network IS NOT NEW.network"
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS refresh_db_roster_{table}_{verb}
+                AFTER {verb} ON {table} {clause} BEGIN
+                INSERT INTO meta(key,value) VALUES('db_roster_dirty','1')
+                    ON CONFLICT(key) DO UPDATE SET value='1';
+                END""")
+    # Lifecycle state may change after the new-message check, e.g. following a Mac receipt.
+    for table in ("social_windows", "social_events", "followups", "social_effects"):
+        for verb, ref in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS refresh_db_queue_{table}_{verb}
+                AFTER {verb} ON {table} BEGIN
+                UPDATE social_db_schedule SET dirty=1 WHERE person_id={ref}.person_id;
+                END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS refresh_db_queue_input AFTER UPDATE OF state ON social_inputs
+        WHEN OLD.state IN ('queued','running') AND NEW.state NOT IN ('queued','running')
+        BEGIN UPDATE social_db_schedule SET dirty=1 WHERE person_id=OLD.person_id; END""")
+    db.execute("INSERT OR IGNORE INTO meta VALUES('db_queue_since',?)", (str(now_ms),))
+    if first:
+        _roster(db, now_ms)
 
 
-def has(db, name):
-    return bool(
-        db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (name,)).fetchone()
-    )
+def _binding(db, key):
+    peer = """SELECT sender_id FROM messages INDEXED BY schedule_peer
+        WHERE account_id=c.account_id AND chat_id=c.id AND deleted=0 AND is_sender=0
+        AND coalesce(kind,'') NOT IN ('NOTICE','REACTION') ORDER BY sender_id"""
+    row = db.execute(
+        f"""SELECT i.person_id,i.enabled_since_ms FROM chats c
+        JOIN accounts a USING(account_id)
+        JOIN identities i ON i.account_id=c.account_id AND i.sender_id=({peer} ASC LIMIT 1)
+        AND i.sender_id=({peer} DESC LIMIT 1)
+        WHERE c.account_id=? AND c.id=? AND c.active=1 AND c.kind='single' AND a.network='WeChat'
+        """,
+        key,
+    ).fetchone()
+    return tuple(row) if row and social_buffer.mode(db, row[0]) in ("close", "review") else None
 
 
-def targets(db):
-    excluded = tuple(TRIAGE_EXCLUSIONS)
-    peer = """SELECT sender_id FROM messages m INDEXED BY schedule_peer
-            WHERE m.account_id=c.account_id AND m.chat_id=c.id AND m.deleted=0 AND m.is_sender=0
-            AND coalesce(kind,'') NOT IN ('NOTICE','REACTION') ORDER BY sender_id"""
-    # Compare the first and last sender, including NULL. Mixed/unknown identities
-    # stay on the archive-only path, with no named scheduler entry.
-    # Index seek per chat, including when history contains hundreds of thousands of messages.
-    return {
-        (a, c): pid
-        for a, c, pid in db.execute(
-            f"""
-        SELECT c.account_id,c.id,i.person_id FROM chats c JOIN accounts a USING(account_id)
-        JOIN identities i ON i.account_id=c.account_id AND i.sender_id=(
-            {peer} ASC LIMIT 1) AND i.sender_id=({peer} DESC LIMIT 1)
-        WHERE c.active=1 AND c.kind='single' AND a.network='WeChat'
-        AND NOT EXISTS(SELECT 1 FROM person_tags t WHERE t.person_id=i.person_id
-            AND t.tag_id IN ({",".join("?" for _ in excluded)}))""",
-            excluded,
+def _register(db, key, binding):
+    old = db.execute(
+        "SELECT person_id,bound_ms FROM social_db_schedule WHERE account_id=? AND chat_id=?", key
+    ).fetchone()
+    if old and tuple(old) == binding:
+        return False
+    if old:
+        # A dropped scope must not revive buffered inputs if its tags are restored.
+        db.execute(
+            """UPDATE social_inputs SET state='ignored',valid=0,dirty=1
+            WHERE account_id=? AND chat_id=? AND person_id=? AND bound_ms=? AND state='buffered'""",
+            (*key, *old),
         )
-    }
+        db.execute("DELETE FROM social_db_schedule WHERE account_id=? AND chat_id=?", key)
+    if binding:
+        db.execute(
+            """INSERT INTO social_db_schedule(account_id,chat_id,person_id,bound_ms,
+            priority,reason,dirty) VALUES(?,?,?,?,4,'长期休眠',1)""",
+            (*key, *binding),
+        )
+    return True
 
 
-@dataclass(frozen=True)
-class Signal:
-    priority: int
-    reason: str
-    deadline: int | None = None
-    barrier: int | None = None
+def _roster(db, now):
+    scopes = targets(db)
+    previous = set(map(tuple, db.execute("SELECT account_id,chat_id FROM social_db_schedule")))
+    for key in previous - scopes.keys():
+        _register(db, key, None)
+    for key in scopes:
+        binding = _binding(db, key)
+        if _register(db, key, binding) and binding:
+            _schedule(db, key, binding, now)
+    db.execute("DELETE FROM meta WHERE key='db_roster_dirty'")
 
 
-def signals(db, now):
-    """Combine concurrent work by earliest deadline and highest urgency. No tag ranking."""
-    result = {}
+def wake(db, account_id, chat_id, now_ms):
+    """Inside the message transaction. Coalesce checks, never coalesce messages."""
+    if not enabled(db):
+        return False
+    key = (account_id, chat_id)
+    owner = _binding(db, key)
+    _register(db, key, owner)
+    if not owner:
+        return False
+    db.execute(
+        """UPDATE social_db_schedule SET priority=0,reason='新消息入库',
+        queued_ms=coalesce(queued_ms,?),next_poll_ms=?,alarm_ms=NULL
+        WHERE account_id=? AND chat_id=?""",
+        (now_ms, now_ms, *key),
+    )
+    return True
 
-    def add(a, c, priority, reason, deadline=None, barrier=None):
-        previous = result.get((a, c))
-        if previous:
-            if previous.priority <= priority:
-                priority, reason = previous.priority, previous.reason
-            if previous.deadline is not None:
-                deadline = min(deadline, previous.deadline) if deadline else previous.deadline
-            if previous.barrier is not None:
-                barrier = max(barrier or 0, previous.barrier)
-        result[a, c] = Signal(priority, reason, deadline, barrier)
 
-    if has(db, "social_windows"):
-        for a, c, state, due in db.execute("""SELECT account_id,chat_id,state,due_ms
-            FROM social_windows WHERE state IN ('open','notified')"""):
-            if state == "open":
-                add(a, c, 1, "未回复计时", due, due if due <= now else None)
-        if has(db, "social_effects"):
-            for a, c, person, gid in db.execute("""SELECT w.account_id,w.chat_id,w.person_id,w.grant_id
-              FROM social_windows w JOIN social_effects e ON e.window_id=w.id
-              WHERE w.state='notified' AND e.capability='reply.create'
-              AND e.state IN ('created','simulated')"""):
-                rule = social_grants.resolve(db, person, a, c, now, now, "reply.complete")
-                if rule and rule["id"] == gid:
-                    add(a, c, 1, "待勾选回复提醒")
-    if has(db, "social_effects") and has(db, "social_inputs"):
-        for a, c, ts in db.execute("""SELECT i.account_id,i.chat_id,i.ts FROM social_effects e
-            JOIN social_inputs i ON i.msg_pk=e.source_pk WHERE e.state IN
-            ('waiting','apple_pending','apple_sent') AND i.valid=1"""):
-            add(a, c, 1, "待执行或核对回执", barrier=max(ts, now - 44_000))
-    if has(db, "social_events"):
-        for a, c, phase, due, last in db.execute(
-            f"""SELECT account_id,chat_id,phase,due_ms,last_ts
-            FROM social_events WHERE {ACTIVE} AND (last_ts>? OR due_ms>?)""",
-            (now - DAY, now - MINUTE),
+def _policy(db, key, binding, now):
+    """Inspect indexed work for this one bound conversation, not the global archive."""
+    person, bound = binding
+    scope = (*key, person, bound)
+    urgent = deadline = None
+    if db.execute(
+        """SELECT 1 FROM social_effects e JOIN social_inputs i ON e.source_pk=i.msg_pk
+       WHERE e.person_id=? AND i.account_id=? AND i.chat_id=? AND i.person_id=? AND i.bound_ms=? AND i.valid=1
+       AND e.state IN ('waiting','apple_pending','apple_sent') LIMIT 1""",
+        (person, *scope),
+    ).fetchone():
+        urgent = "待执行或核对回执"
+    window = db.execute(
+        """SELECT state,due_ms,id,grant_id FROM social_windows
+        WHERE account_id=? AND chat_id=? AND person_id=? AND bound_ms=?
+        AND state IN ('open','notified')""",
+        scope,
+    ).fetchone()
+    if window:
+        state, due, wid, gid = window
+        if state == "open":
+            urgent, deadline = "未回复计时", due
+        elif (
+            (rule := social_grants.resolve(db, person, *key, now, now, "reply.complete"))
+            and rule["id"] == gid
+            and db.execute(
+                """SELECT 1 FROM social_effects
+            WHERE window_id=? AND capability='reply.create' AND state IN ('created','simulated')""",
+                (wid,),
+            ).fetchone()
         ):
-            if due and now - MINUTE < due <= now + MINUTE:
-                add(a, c, 1, "约定临近", due, due if now >= due else due - MINUTE)
-            elif phase == "accepted" and due:
-                if due > now:
-                    add(a, c, 6, "等待约定", due)
-            elif last > now - DAY:
-                add(a, c, 2, "未结事件", due)
-    if has(db, "followups"):
-        for a, c, kind, due, opened in db.execute("""SELECT account_id,chat_id,kind,wake_ms,opened_ms
-            FROM followups WHERE state='pending' AND stage='active'"""):
-            if due and now - MINUTE < due <= now + MINUTE:
-                add(a, c, 1, "本地计时临近", due, due if now >= due else due - MINUTE)
-            elif kind == "reply" and opened > now - DAY:
-                add(a, c, 1, "本地待回复", due)
-            elif opened > now - DAY and not due:
-                add(a, c, 2, "本地未结事项")
-    for a, c in db.execute("SELECT DISTINCT account_id,chat_id FROM social_poll_pending"):
-        add(a, c, 1, "待核实消息变更")
-    return result
-
-
-def idle(db, key, now):
+            urgent = urgent or "待勾选回复提醒"
+    if db.execute(
+        """SELECT 1 FROM social_inputs WHERE account_id=? AND chat_id=?
+          AND person_id=? AND bound_ms=? AND valid=1 AND state IN ('queued','running')
+          LIMIT 1""",
+        scope,
+    ).fetchone():
+        urgent = urgent or "等待分析结果"
+    waiting = False
+    for phase, due, last in db.execute(
+        f"""SELECT phase,due_ms,last_ts FROM social_events
+        WHERE account_id=? AND chat_id=? AND person_id=? AND bound_ms=? AND {ACTIVE}
+        AND (last_ts>? OR due_ms>?)""",
+        (*scope, now - DAY, now - MINUTE),
+    ):
+        if due and due > now - MINUTE:
+            deadline = min(deadline or due, due)
+        if last > now - DAY and not (phase == "accepted" and due):
+            waiting = True
+    for kind, due, opened in db.execute(
+        """SELECT kind,wake_ms,opened_ms FROM followups
+        WHERE account_id=? AND chat_id=? AND person_id=? AND state='pending'
+        AND stage='active'""",
+        (*key, person),
+    ):
+        if due and due > now - MINUTE:
+            deadline = min(deadline or due, due)
+        if opened > now - DAY:
+            if kind == "reply":
+                urgent = urgent or "本地待回复"
+            if not due:
+                waiting = True
+    if urgent:
+        return 0, urgent, deadline
+    if deadline and deadline <= now + MINUTE:
+        return 0, "约定临近", deadline
+    if waiting:
+        return 1, "未结事件", deadline
     last = db.execute(
         """SELECT ts FROM messages WHERE account_id=? AND chat_id=? AND deleted=0
         ORDER BY ts DESC,id DESC LIMIT 1""",
         key,
     ).fetchone()
-    ts = min(now, last[0]) if last else 0
-    if now - ts < 15 * MINUTE:
-        return 3, LABELS[3], ts + 15 * MINUTE
-    if now - ts < 7 * DAY:
-        return 4, LABELS[4], ts + 7 * DAY
-    return 5, LABELS[5], None
+    age = now - last[0] if last else 7 * DAY
+    p = 2 if age < 15 * MINUTE else 3 if age < 7 * DAY else 4
+    return p, "等待约定" if deadline else LABELS[p], deadline
 
 
-def enqueue(db, key, now, reason):
+def _schedule(db, key, binding, now, *, checked=False):
+    p, reason, due = _policy(db, key, binding, now)
+    alarm = None
+    if due and due > now:
+        alarm = due - MINUTE if due > now + MINUTE else due
+    interval = INTERVALS[p]
+    when = now + interval * 1000 if interval else None
+    if not checked:
+        existing = db.execute(
+            """SELECT queued_ms,priority,next_poll_ms FROM social_db_schedule
+            WHERE account_id=? AND chat_id=?""",
+            key,
+        ).fetchone()
+        if existing[0] is not None:
+            db.execute("UPDATE social_db_schedule SET dirty=0 WHERE account_id=? AND chat_id=?", key)
+            return
+        if p == existing[1]:
+            when = existing[2]
     db.execute(
-        """UPDATE social_schedule SET urgent=?,next_poll_ms=max(?,coalesce(retry_ms,0)),
-        queued_ms=CASE WHEN retry_ms>? THEN NULL ELSE coalesce(queued_ms,?) END
-        WHERE account_id=? AND chat_id=?""",
-        (reason, now, now, now, *key),
+        """UPDATE social_db_schedule SET priority=?,reason=?,deadline_ms=?,alarm_ms=?,
+       next_poll_ms=?,queued_ms=NULL,dirty=0 WHERE account_id=? AND chat_id=?""",
+        (p, reason, due, alarm, when, *key),
     )
 
 
-class Dispatch:
-    """One persisted slot per account/chat; at most six queue heads compared per turn."""
-
-    def __init__(self, db):
-        self.db = db
-        self.managed = set()
-        self.reset()
-
-    def reset(self):
-        self.next_roster = self.next_tick = self.next_prune = 0
-        self.recover = True
-        self.active = {}
-        self.spread = set()
-        self.streak = 0
-        if has(self.db, "social_polls"):
-            with self.db:
-                ensure(self.db)
-                self.db.execute("UPDATE social_polls SET checked_ms=NULL WHERE checked_ms IS NOT NULL")
-                self.managed = set(
-                    map(tuple, self.db.execute("SELECT account_id,chat_id FROM social_polls"))
-                )
-
-    def invalidate_all(self):
-        if has(self.db, "social_polls"):
-            with self.db:
-                self.db.execute("UPDATE social_polls SET checked_ms=NULL WHERE checked_ms IS NOT NULL")
-
-    def roster(self, now):
-        db = self.db
-        current = targets(db)
-        prior = {
-            (a, c): p
-            for a, c, p in db.execute("SELECT account_id,chat_id,person_id FROM social_schedule")
-        }
-        removed = self.managed - current.keys()
-        with db:
-            db.executemany("DELETE FROM social_polls WHERE account_id=? AND chat_id=?", removed)
-            for key, person in current.items():
-                if prior.get(key) == person:
-                    continue
-                db.execute("INSERT OR IGNORE INTO social_polls(account_id,chat_id) VALUES(?,?)", key)
-                p, reason, age = idle(db, key, now)
-                db.execute(
-                    """INSERT OR REPLACE INTO social_schedule(account_id,chat_id,person_id,
-                    priority,reason,next_poll_ms,age_ms) VALUES(?,?,?,?,?,?,?)""",
-                    (*key, person, p, reason, now, age),
-                )
-                db.execute(
-                    "UPDATE social_polls SET checked_ms=NULL WHERE account_id=? AND chat_id=?", key
-                )
-                self.active.pop(key, None)
-            if self.recover:
-                self.spread = set(current) if len(current) >= 100 else set()
-                # Keep an earlier queue age and unconsumed WS hints. Recover using normal lanes.
-                db.execute(
-                    """UPDATE social_schedule SET started_ms=NULL,
-                    queued_ms=CASE WHEN retry_ms>? THEN NULL ELSE coalesce(queued_ms,?) END,
-                    next_poll_ms=max(coalesce(retry_ms,0),min(next_poll_ms,?))""",
-                    (now, now, now),
-                )
-        self.managed = set(current)
-        self.recover = False
-        self.next_roster = now + 30_000
-
-    def wake(self, key, now, reason):
-        """Caller holds the writer transaction. Retry backoff still wins over a new hint."""
-        enqueue(self.db, key, now, reason)
-
-    def policy(self, key, now):
-        task = self.active.get(key)
-        if task and task.priority <= 2:
-            p, reason, age = task.priority, task.reason, None
-        else:
-            p, reason, age = idle(self.db, key, now)
-            if task:
-                reason = task.reason
-        return p, reason, age, task.deadline if task else None
-
-    def reclassify(self, key, now):
-        p, reason, age, due = self.policy(key, now)
-        self.db.execute(
-            """UPDATE social_schedule SET priority=?,reason=?,age_ms=?,deadline_ms=?,
-            next_poll_ms=CASE WHEN queued_ms IS NOT NULL OR retry_ms IS NOT NULL OR urgent IS NOT NULL
-                THEN next_poll_ms ELSE coalesce((SELECT max(?,attempt_ms+?) FROM social_polls
-                WHERE account_id=? AND chat_id=?),next_poll_ms) END
-            WHERE account_id=? AND chat_id=?""",
-            (p, reason, age, due, now, INTERVALS[p] * 1000, *key, *key),
-        )
-
-    def tick(self, now):
-        if now < self.next_tick:
-            return
-        db = self.db
-        if now >= self.next_roster:
-            self.roster(now)
-        prior = self.active
-        self.active = signals(db, now)
-        changed = {
-            k
-            for k in self.active.keys() | prior.keys()
-            if self.active.get(k) != prior.get(k) and k in self.managed
-        }
-        changed.update(
-            map(
-                tuple,
-                db.execute("SELECT account_id,chat_id FROM social_schedule WHERE age_ms<=?", (now,)),
-            )
-        )
-        with db:
-            for key in changed:
-                self.reclassify(key, now)
-            for key, signal in self.active.items():
-                if signal.barrier is not None and key in self.managed:
-                    attempt = db.execute(
-                        "SELECT attempt_ms FROM social_polls WHERE account_id=? AND chat_id=?", key
-                    ).fetchone()[0]
-                    if (attempt or 0) < signal.barrier:
-                        self.wake(key, now, "到期或执行前复核")
-            if db.execute(
-                """SELECT 1 FROM social_schedule WHERE queued_ms IS NULL
-               AND next_poll_ms<=? LIMIT 1""",
-                (now,),
-            ).fetchone():
-                db.execute(
-                    """UPDATE social_schedule SET queued_ms=next_poll_ms,retry_ms=NULL
-                    WHERE queued_ms IS NULL AND next_poll_ms<=?""",
-                    (now,),
-                )
-            if now >= self.next_prune:
-                db.execute("DELETE FROM social_check_log WHERE at_ms<?", (now - DAY,))
-                self.next_prune = now + 5 * MINUTE
-        self.next_tick = now + 1000
-
-    def pick(self, now):
-        heads = []
-        for p, limit in enumerate(WAITS):
-            row = self.db.execute(
-                """SELECT account_id,chat_id,queued_ms FROM social_schedule
-                WHERE lane=? AND queued_ms IS NOT NULL ORDER BY queued_ms LIMIT 1""",
-                (p,),
-            ).fetchone()
-            if row:
-                heads.append((p, row[2] + limit * 1000, tuple(row[:2])))
-        if not heads:
-            self.streak = 0
-            return None
-        # Serve overdue work by target time. Reserve one slot after 15 urgent reads,
-        # even under a sustained stream of new WS events.
-        lane, _, key = heads[0]
-        if lane == 0 and (self.streak < 15 or len(heads) == 1):
-            self.streak += 1
-        else:
-            self.streak = 0
-            contenders = heads[1:] if lane == 0 else heads
-            _, _, key = min(contenders, key=lambda h: (h[1] > now, h[1] if h[1] <= now else h[0]))
-        return key
-
-    def begin(self, key, now):
-        self.db.execute(
-            """UPDATE social_schedule SET started_ms=?,interrupted=0,
-            last_wait_ms=max(0,?-coalesce(queued_ms,?)) WHERE account_id=? AND chat_id=?""",
-            (now, now, now, *key),
-        )
-        self.started = time.monotonic()
-
-    def end(self, key, now, result, retry=None):
-        db = self.db
-        duration = round((time.monotonic() - self.started) * 1000)
-        p, reason, age, due = self.policy(key, now)
-        period = INTERVALS[p]
-        # Once after a large reconnect, phase in the next idle checks over the
-        # latter half of the period. All subsequent ordinary intervals stay fixed.
-        if key in self.spread and result == "ok":
-            self.spread.discard(key)
-            if p >= 3:
-                period -= crc32(repr(key).encode()) % (period // 2)
-        when = retry if retry is not None else now + period * 1000
-        with db:
+def _admit(db, key, owner, since):
+    """The per-message claim is authoritative across equal timestamps and late arrivals."""
+    person, bound = owner
+    if not social_buffer.enabled(db):
+        return 0
+    rows = db.execute(
+        """SELECT i.msg_pk,i.ts,i.valid,i.person_id,i.bound_ms,m.deleted,m.edited_at,
+         p.mode,p.received_ms,
+         EXISTS(SELECT 1 FROM social_audits a WHERE a.msg_pk=i.msg_pk AND a.mode='live')
+        FROM social_inputs i JOIN messages m USING(msg_pk,account_id,chat_id,ts)
+        LEFT JOIN social_local_policy p USING(msg_pk)
+        WHERE i.account_id=? AND i.chat_id=? AND i.state='buffered' ORDER BY i.ts,i.msg_pk""",
+        key,
+    ).fetchall()
+    if not rows:
+        return 0
+    progress = social_buffer.progress(db, person)
+    latest = (progress["latest_message_ms"] or 0, progress["latest_pk"] or 0)
+    frontier = (progress["last_analyzed_message_ms"] or 0, progress["analyzed_pk"] or 0)
+    queued = 0
+    for pk, ts, valid, uid, stamp, deleted, edited, frozen, received, audited in rows:
+        if (
+            not valid
+            or deleted
+            or edited
+            or uid != person
+            or bound != stamp
+            or ts < max(bound, since)
+            or received is None
+            or received < since
+            or (ts, pk) > latest
+        ):
             db.execute(
-                """INSERT INTO social_check_log(account_id,chat_id,person_id,priority,reason,
-                at_ms,wait_ms,duration_ms,result) SELECT account_id,chat_id,person_id,lane,
-                coalesce(urgent,reason),started_ms,last_wait_ms,?,? FROM social_schedule
-                WHERE account_id=? AND chat_id=?""",
-                (duration, result, *key),
+                """UPDATE social_inputs SET state='ignored',valid=0,dirty=1
+                WHERE msg_pk=? AND state='buffered'""",
+                (pk,),
             )
-            db.execute(
-                """UPDATE social_schedule SET priority=?,reason=?,age_ms=?,deadline_ms=?,
-                next_poll_ms=CASE WHEN interrupted THEN coalesce(?,?) ELSE ? END,
-                urgent=CASE WHEN interrupted THEN '目录变更复查' END,
-                queued_ms=CASE WHEN interrupted AND ? IS NULL THEN ? END,
-                started_ms=NULL,retry_ms=?
-                WHERE account_id=? AND chat_id=?""",
-                (p, reason, age, due, retry, now, when, retry, now, retry, *key),
-            )
+            continue
+        # A late or equal-time input behind the frontier may be unseen. A live
+        # audit proves prior processing, independently of arrival order.
+        if audited or (ts, pk) == frontier:
+            state = "done"
+        elif frozen != "close" or progress["mode"] != "close":
+            state = "local"
+        else:
+            state = "queued"
+            queued += 1
+        db.execute("UPDATE social_inputs SET state=? WHERE msg_pk=? AND state='buffered'", (state, pk))
+    return queued
+
+
+def _check(db, row, now, since):
+    start = time.monotonic()
+    a, c, person, bound, p, reason, queued_ms = row
+    key = a, c
+    owner = _binding(db, key)
+    if owner != (person, bound):
+        _register(db, key, owner)
+        return
+    queued = _admit(db, key, owner, since)
+    _schedule(db, key, owner, now, checked=True)
+    wait = max(0, now - queued_ms)
+    db.execute(
+        """UPDATE social_db_schedule SET last_checked_ms=?,last_wait_ms=?
+        WHERE account_id=? AND chat_id=?""",
+        (now, wait, *key),
+    )
+    elapsed = round((time.monotonic() - start) * 1000)
+    db.execute(
+        """INSERT INTO social_db_checks(person_id,priority,reason,at_ms,wait_ms,duration_ms,
+        analysis_queued) VALUES(?,?,?,?,?,?,?)""",
+        (person, p, reason, now, wait, elapsed, queued),
+    )
+
+
+def _due(db, now):
+    return bool(
+        db.execute(
+            """SELECT 1 FROM meta WHERE key='db_roster_dirty'
+        UNION ALL SELECT 1 FROM social_db_schedule WHERE queued_ms IS NOT NULL
+        UNION ALL SELECT 1 FROM social_db_schedule WHERE next_poll_ms<=? AND queued_ms IS NULL
+        UNION ALL SELECT 1 FROM social_db_schedule WHERE dirty=1
+        UNION ALL SELECT 1 FROM social_db_schedule WHERE alarm_ms<=? LIMIT 1""",
+            (now, now),
+        ).fetchone()
+    )
+
+
+def _tick(db, now, limit):
+    if db.execute("SELECT 1 FROM meta WHERE key='db_roster_dirty'").fetchone():
+        _roster(db, now)
+    since = int(db.execute("SELECT value FROM meta WHERE key='db_queue_since'").fetchone()[0])
+    for a, c, person, bound in db.execute(
+        """SELECT account_id,chat_id,person_id,bound_ms
+            FROM social_db_schedule WHERE dirty=1 LIMIT ?""",
+        (limit,),
+    ).fetchall():
+        _schedule(db, (a, c), (person, bound), now)
+    # Hard deadlines and event notifications bypass periodic waits. A sleep slot
+    # carries no polling interval, but an explicit appointment can still wake it.
+    db.execute(
+        """UPDATE social_db_schedule SET priority=0,reason='约定或计时到期',
+        next_poll_ms=?,queued_ms=coalesce(queued_ms,alarm_ms),alarm_ms=NULL WHERE alarm_ms<=?""",
+        (now, now),
+    )
+    db.execute(
+        """UPDATE social_db_schedule SET queued_ms=next_poll_ms
+        WHERE queued_ms IS NULL AND next_poll_ms<=?""",
+        (now,),
+    )
+    rows = db.execute(
+        """SELECT account_id,chat_id,person_id,bound_ms,priority,reason,queued_ms
+        FROM social_db_schedule WHERE queued_ms IS NOT NULL
+        ORDER BY CASE WHEN target_ms<=? THEN -1 ELSE priority END,target_ms,queued_ms LIMIT ?""",
+        (now, limit),
+    ).fetchall()
+    for row in rows:
+        _check(db, row, now, since)
+    db.execute("DELETE FROM social_db_checks WHERE at_ms<?", (now - DAY,))
+    return len(rows)
+
+
+def tick(db, now_ms, *, limit=128):
+    """Single short transaction; a crash rolls back checks, input claims and cursors together."""
+    if limit <= 0 or not enabled(db) or not _due(db, now_ms):
+        return 0
+    if db.in_transaction:
+        return _tick(db, now_ms, limit)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        return _tick(db, now_ms, limit)
 
 
 def backlog(db, now):
-    queued = overdue = 0
-    for p, n, late in db.execute(
-        f"""SELECT lane,count(*),sum(queued_ms<=? - {WAIT_SQL})
-      FROM social_schedule WHERE queued_ms IS NOT NULL AND started_ms IS NULL GROUP BY lane""",
-        (now,),
-    ):
-        queued += n
-        overdue += late
-    return queued, overdue
+    if not enabled(db):
+        return 0, 0
+    return tuple(
+        db.execute(
+            """SELECT count(*),count(*) FILTER(WHERE target_ms<=?)
+        FROM social_db_schedule WHERE queued_ms IS NOT NULL""",
+            (now,),
+        ).fetchone()
+    )
 
 
 def summary(db, person_id, private, now, stats):
-    """No raw scope, identity, message or Apple receipt is exported via MCP."""
+    """Only authenticated local console callers get contact names and recent checks."""
     queues = [
         {
             "priority": f"P{p}",
@@ -403,11 +424,13 @@ def summary(db, person_id, private, now, stats):
         for p, label in enumerate(LABELS)
     ]
     result = {
-        "enabled": False,
-        "online": stats["online"],
+        "strategy": "database",
+        "source": "sqlite",
+        "enabled": enabled(db),
+        "online": stats.get("online", False),
         "now_ms": now,
         "tracked": 0,
-        "fresh": stats["verified"],
+        "fresh": stats.get("verified", 0),
         "queued": 0,
         "overdue": 0,
         "checks_hour": 0,
@@ -415,6 +438,7 @@ def summary(db, person_id, private, now, stats):
         "avg_wait_ms": 0,
         "max_wait_ms": 0,
         "avg_duration_ms": 0,
+        "analysis_queued_hour": 0,
         "checks_saved_pct": None,
         "queues": queues,
     }
@@ -422,54 +446,45 @@ def summary(db, person_id, private, now, stats):
         result.update(rows=[], recent=[])
     if person_id is not None:
         result["personal"] = None
-    if not has(db, "social_schedule"):
+    if not result["enabled"]:
         return result
-    result["enabled"] = True
-    rate = 0
-    for p, priority, count, queued, overdue, first in db.execute(
-        f"""SELECT lane,priority,count(*),
-            count(queued_ms) FILTER (WHERE started_ms IS NULL),
-            sum(CASE WHEN queued_ms IS NOT NULL AND started_ms IS NULL AND queued_ms<=? - {WAIT_SQL} THEN 1 ELSE 0 END),
-            min(queued_ms) FILTER (WHERE started_ms IS NULL)
-            FROM social_schedule GROUP BY lane,priority""",
+    for p, count, queued, overdue, first in db.execute(
+        """SELECT priority,count(*),count(queued_ms),
+        count(*) FILTER(WHERE target_ms<=?),min(queued_ms) FROM social_db_schedule GROUP BY priority""",
         (now,),
     ):
         q = queues[p]
         for k, v in (("tracked", count), ("queued", queued), ("overdue", overdue)):
-            q[k] += v
+            q[k] = v
             result[k] += v
-        q["oldest_wait_ms"] = max(q["oldest_wait_ms"], now - (first or now))
-        rate += count / INTERVALS[priority]
-    if result["tracked"]:
-        result["checks_saved_pct"] = round(100 * (1 - rate * 30 / result["tracked"]), 1)
-    total_wait = total_time = 0
-    for priority, count, errors, wait, longest, duration in db.execute(
-        """SELECT priority,count(*),
-            sum(result IN ('retry','offline')),sum(wait_ms),max(wait_ms),sum(duration_ms)
-            FROM social_check_log WHERE at_ms BETWEEN ? AND ? GROUP BY priority""",
+        q["oldest_wait_ms"] = max(0, now - (first or now))
+    total_wait = total_duration = 0
+    for p, count, wait, longest, duration, analysis in db.execute(
+        """SELECT priority,count(*),sum(wait_ms),
+        max(wait_ms),sum(duration_ms),sum(analysis_queued) FROM social_db_checks
+        WHERE at_ms BETWEEN ? AND ? GROUP BY priority""",
         (now - 3600000, now),
     ):
-        queues[priority]["checks_hour"] = count
+        queues[p]["checks_hour"] = count
         result["checks_hour"] += count
-        result["errors_hour"] += errors
+        result["analysis_queued_hour"] += analysis
         result["max_wait_ms"] = max(result["max_wait_ms"], longest)
         total_wait += wait
-        total_time += duration
+        total_duration += duration
     result["avg_wait_ms"] = round(total_wait / max(1, result["checks_hour"]))
-    result["avg_duration_ms"] = round(total_time / max(1, result["checks_hour"]))
+    result["avg_duration_ms"] = round(total_duration / max(1, result["checks_hour"]))
     if private or person_id is not None:
-        sql = """SELECT alias,s.person_id,lane,coalesce(urgent,reason),checked_ms,next_poll_ms,
-            deadline_ms,queued_ms,last_wait_ms,started_ms,retry_ms FROM social_schedule s
-            JOIN social_polls USING(account_id,chat_id) JOIN people USING(person_id)"""
+        sql = """SELECT alias,person_id,priority,reason,last_checked_ms,next_poll_ms,deadline_ms,
+            queued_ms,last_wait_ms FROM social_db_schedule JOIN people USING(person_id)"""
         params = ()
         if person_id is not None:
-            sql += " WHERE s.person_id=?"
+            sql += " WHERE person_id=?"
             params = (person_id,)
-        for alias, person, p, reason, last, due, deadline, queued, wait, start, retry in db.execute(
-            sql + " ORDER BY lane,next_poll_ms,alias", params
+        for alias, person, p, reason, last, due, deadline, queued, wait in db.execute(
+            sql + " ORDER BY priority,next_poll_ms,alias", params
         ):
-            elapsed = max(0, (start or now) - (queued or now))
-            status = "checking" if start else "queued" if queued else "backoff" if retry else "scheduled"
+            elapsed = max(0, now - (queued or now))
+            progress = social_buffer.progress(db, person)
             row = {
                 "priority": f"P{p}",
                 "reason": reason,
@@ -481,8 +496,13 @@ def summary(db, person_id, private, now, stats):
                 "queued_ms": queued,
                 "waiting_ms": elapsed,
                 "last_wait_ms": wait,
-                "status": status,
-                "overdue": status == "queued" and elapsed >= WAITS[p] * 1000,
+                "status": "sleeping" if p == 4 else "queued" if queued is not None else "scheduled",
+                "overdue": queued is not None and elapsed >= WAITS[p] * 1000,
+                "latest_message_ms": progress.get("latest_message_ms"),
+                "last_analyzed_ms": progress.get("last_analyzed_ms"),
+                "last_analyzed_message_ms": progress.get("last_analyzed_message_ms"),
+                "mode": progress.get("mode"),
+                "analysis_state": progress.get("analysis_state"),
             }
             if private:
                 result["rows"].append(dict(row, alias=alias, person_id=person))
@@ -497,11 +517,11 @@ def summary(db, person_id, private, now, stats):
                 "at_ms": ts,
                 "wait_ms": wait,
                 "duration_ms": duration,
-                "result": status,
+                "analysis_queued": analysis,
+                "result": "ok",
             }
-            for name, p, reason, ts, wait, duration, status in db.execute(
-                """SELECT alias,priority,reason,at_ms,social_check_log.wait_ms,duration_ms,result FROM social_check_log
-            JOIN people USING(person_id) ORDER BY id DESC LIMIT 40"""
-            )
+            for name, p, reason, ts, wait, duration, analysis in db.execute("""SELECT alias,priority,reason,
+            at_ms,social_db_checks.wait_ms,duration_ms,analysis_queued
+            FROM social_db_checks JOIN people USING(person_id) ORDER BY id DESC LIMIT 40""")
         ]
     return result

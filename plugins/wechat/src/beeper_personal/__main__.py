@@ -41,6 +41,9 @@ def main():
             "social-triage",
             "social-context",
             "social-enable",
+            "social-digest",
+            "social-digest-enable",
+            "social-digest-disable",
             "worker",
             "http",
             "stdio",
@@ -51,19 +54,42 @@ def main():
     )
     args = parser.parse_args()
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if args.mode in ("social-triage", "social-enable", "social-context"):
+    if args.mode in (
+        "social-triage",
+        "social-enable",
+        "social-context",
+        "social-digest",
+        "social-digest-enable",
+        "social-digest-disable",
+    ):
         from .followup_store import connect, milliseconds
         from .social_triage import enable, serve
 
         if "WeChat" not in (CONFIG / "networks").read_text().splitlines():
             parser.exit(1, "WeChat is not enabled on this host.")
+        from . import social_buffer, social_digest
+        from .wechat_listener import transaction
+
+        if args.mode == "social-digest":
+            return social_digest.serve(DATA, CONFIG)
+        if args.mode in ("social-digest-enable", "social-digest-disable"):
+            with connect(DATA / "archive.sqlite3", write=True) as db, transaction(db):
+                if not social_buffer.enabled(db):
+                    parser.exit(1, "Run social-enable first.")
+                social_digest.configure(
+                    db, milliseconds(), "telegram" if args.mode == "social-digest-enable" else "off"
+                )
+            return
         if args.mode == "social-context":
             from .social_lifecycle import serve as run_context
 
             return run_context(DATA, CONFIG)
         if args.mode == "social-enable":
             with connect(DATA / "archive.sqlite3", write=True) as db:
-                enable(db, milliseconds())
+                now = milliseconds()
+                enable(db, now)
+                with transaction(db):
+                    social_buffer.install(db, now)
             return
         return serve(DATA, CONFIG)
     if args.mode in ("social-console", "social-tick"):

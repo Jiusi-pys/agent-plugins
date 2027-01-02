@@ -197,7 +197,7 @@ class Archive:
             # Both the weekly archive and the live reader update this directory.
             # Persist the wake-up together with the new activity watermark.
             if changed and network == "WeChat":
-                from . import social_scheduler
+                from . import legacy_scheduler as social_scheduler
 
                 if social_scheduler.has(self.db, "social_schedule"):
                     now = self.now() * 1000
@@ -229,11 +229,25 @@ class Archive:
         if row is None or not row["active"]:
             return False
         cursor = row["older" if history else "catchup"]
+        from . import social_transport
+
+        check_hints = not history and self.on_records is not None
+        before = social_transport.hints(self.db, key) if check_hints else {}
         items, older = api.message_page(key[1], cursor)
         records, past_window = recent_records(key, items, since)
         newest = items[0]["id"] if items else None
         now = self.now()
         with self.db:
+            if check_hints:
+                if not self.db.in_transaction:
+                    self.db.execute("BEGIN IMMEDIATE")
+                changed = {
+                    mid
+                    for mid, stamp in social_transport.hints(self.db, key).items()
+                    if before.get(mid) != stamp
+                }
+                if changed:
+                    records = [r for r in records if r[2] not in changed]
             self._store_records(key, records, items=items, notify=not history)
             if history:
                 self._cursor(key, "history", older)
@@ -272,9 +286,16 @@ class Archive:
         self.db.executemany(UPSERT, records)
         if notify and records and self.on_records is not None:
             unsent = {item["id"] for item in items if not delivered(item)}
-            self.on_records(
-                self.db, key, [r for r in records if r[2] not in unsent] if unsent else records
-            )
+            ready = [r for r in records if r[2] not in unsent] if unsent else records
+            from . import social_buffer
+
+            if social_buffer.enabled(self.db):
+                self.db.executemany(
+                    """DELETE FROM social_ingress WHERE account_id=? AND chat_id=?
+                     AND message_id=? AND (kind!='message.deleted' OR ?=1)""",
+                    [(*r[:3], r[-1]) for r in ready],
+                )
+            self.on_records(self.db, key, ready)
 
     def upsert(self, key, items, *, since=None):
         records, past_window = recent_records(key, items, since)

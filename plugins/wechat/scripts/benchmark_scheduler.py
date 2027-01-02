@@ -1,216 +1,133 @@
-"""Offline queue benchmark. Run from the plugin root with
+"""Offline SQLite queue benchmark. From the plugin directory run
+
 PYTHONPATH=src .venv/bin/python scripts/benchmark_scheduler.py
 
-Only the in-memory archive, fake Beeper and a simulated clock are used. Each
-Sync step has a 50 ms budget, matching the reader's nominal sleep with no I/O
-latency. This measures queue behavior and head reads, not live HTTP latency.
-The initial full reconnect scan and the contention probe are separate.
-To repeat the fixed-interval control run, put the v1.7.0 src directory on
-PYTHONPATH in place of src and pass --legacy. The nominal baseline assumes
-unlimited capacity. The control run actually enforces the 20-step bound.
+Each simulated second allows one bounded local tick. No WebSocket, Beeper API,
+AI, notification, device, stored credentials or production database are used.
 """
 
 import argparse
 import json
-from collections import Counter
+import time
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from beeper_personal import social_lifecycle, social_poll
+from beeper_personal import social_buffer, social_lifecycle
+from beeper_personal import social_scheduler as queues
 from beeper_personal.archive import Archive
-from beeper_personal.sync import Sync
-from beeper_personal.wechat_listener import WeChatInbox
 
 START = datetime.fromisoformat("2031-01-02T10:00:00+08:00")
-BASE = int(START.timestamp())
-STEPS = 20
+BASE = int(START.timestamp()) * 1000
 MIX = (3, 7, 20, 170, 300)
 
 
-class Fixture:
-    """Repeat batches of 500 synthetic conversations. No model, delivery or live data."""
-
-    def __init__(self, size):
-        self.now = BASE
-        self.calls = []
-        self.catalog = {}
-        self.messages = {}
-        for priority, (count, age) in enumerate(zip(MIX, (10, 10, 10, 3600, 8 * 86400)), start=1):
-            ts = (START - timedelta(seconds=age)).isoformat()
-            for i in range(count * (size // 500)):
-                cid = f"P{priority}-{i:05}"
-                self.catalog[cid] = {
-                    "accountID": "wx",
-                    "network": "WeChat",
-                    "type": "single",
-                    "id": cid,
-                    "lastActivity": ts,
-                }
-                self.messages[cid] = {
-                    "accountID": "wx",
-                    "chatID": cid,
-                    "senderID": cid,
-                    "id": "1",
-                    "type": "TEXT",
-                    "timestamp": ts,
-                    "isSender": False,
-                    "text": "sample",
-                }
-
-    def accounts(self):
-        return [{"accountID": "wx", "network": "WeChat"}]
-
-    def chat_page(self, aid, cursor):
-        return list(self.catalog.values()), None
-
-    def get_chat(self, cid):
-        return self.catalog[cid]
-
-    def message_page(self, cid, cursor):
-        self.calls.append(cid)
-        return [self.messages[cid]], None
-
-    def seed(self, store):
-        store.catalog(self, "wx", "WeChat")
-        for cid, message in self.messages.items():
-            store.upsert(("wx", cid), [message])
-        now = BASE * 1000
-        with store.db as db:
-            social_lifecycle.enable(db, now - 60_000)
-            db.execute("INSERT INTO people(person_id,alias) SELECT id,id FROM chats")
-            db.execute("INSERT INTO person_tags SELECT person_id,'classmate',0 FROM people")
-            db.execute("INSERT INTO identities SELECT 'wx',person_id,person_id,0 FROM people")
-            db.execute("""INSERT INTO message_work(msg_pk,change_key,source,enqueued_ms,state)
-                          SELECT msg_pk,'initial','catchup',ts,'done' FROM messages""")
-            db.execute("""INSERT INTO social_inputs(msg_pk,person_id,account_id,chat_id,bound_ms,
-                       ts,direction,valid,state,dirty)
-                       SELECT msg_pk,sender_id,'wx',chat_id,0,ts,'peer',1,'done',0
-                       FROM messages WHERE substr(chat_id,1,2) IN ('P1','P2')""")
-            db.execute("""INSERT INTO social_grants(id,person_id,account_id,chat_id,sender_id,
-                       bound_ms,version,policy_version,capabilities,wait_minutes,daily_cap,
-                       allow_night,approved_ms,expires_ms)
-                       SELECT msg_pk,person_id,'wx',chat_id,person_id,0,1,1,'["reply.create"]',
-                       120,8,0,ts-1000,ts+86400000 FROM social_inputs WHERE chat_id LIKE 'P1-%'""")
-            db.execute("""INSERT INTO social_windows(person_id,account_id,chat_id,bound_ms,
-                       grant_id,first_pk,start_ms,due_ms,state,updated_ms)
-                       SELECT person_id,'wx',chat_id,0,msg_pk,msg_pk,ts,ts+7200000,'open',ts
-                       FROM social_inputs WHERE chat_id LIKE 'P1-%'""")
-            db.execute("""INSERT INTO social_events(person_id,account_id,chat_id,bound_ms,
-                       kind,phase,origin,last_ts,revision,updated_ms)
-                       SELECT person_id,'wx',chat_id,0,'game','requested',msg_pk,ts,1,ts
-                       FROM social_inputs WHERE chat_id LIKE 'P2-%'""")
-        sync = Sync(store, self, {"WeChat"}, inbox=WeChatInbox(store))
-        sync.event({"type": "subscriptions.updated"})
-        for _ in range(len(self.catalog) * 2 + 8):
-            if not sync.step():
-                break
-        assert set(self.calls) == self.catalog.keys(), "reconnect scan did not reach every chat"
-        assert not db.execute("PRAGMA foreign_key_check").fetchone()
-        return sync
-
-
-def check_contention(sync):
-    """One WebSocket hint per step. Test preemption, fairness and aging separately."""
-    api, db = sync.api, sync.store.db
-    timer, cold, hot = "P1-00000", "P5-00000", "P5-00001"
-    api.now = int(api.now) + 1
+def seed(db, size):
+    """Repeat a batch of 500 contacts. P0 and P1 have one unresolved item each."""
+    assert size >= 500 and size % 500 == 0
     with db:
-        changed = db.execute(
-            """UPDATE social_schedule SET next_poll_ms=?,queued_ms=NULL
-            WHERE account_id='wx' AND chat_id=? AND priority=5""",
-            (api.now * 1000, cold),
-        ).rowcount
-    assert changed == 1
-    api.calls.clear()
-    for step in range(10 * STEPS):
-        api.now = BASE + 1 + step / STEPS
-        sync.event({"type": "message.upserted", "chatID": hot, "ids": []})
-        sync.step()
-        if api.calls and api.calls[-1] == cold:
-            break
-    assert api.calls and api.calls[0] == hot, "P0 did not preempt an ordinary due check"
-    assert cold in api.calls, "background check starved under P0 traffic"
-    p0_reads = api.calls.count(hot)
-    # Drain the hint that had to yield to the background queue.
-    sync.step()
-    # A P5 check 301s overdue must be promoted ahead of a newly due P1.
-    api.now = int(api.now) + 1
-    with db:
-        db.executemany(
-            """UPDATE social_schedule SET next_poll_ms=?,queued_ms=NULL
-            WHERE account_id='wx' AND chat_id=?""",
-            [((api.now - 301) * 1000, cold), (api.now * 1000, timer)],
-        )
-    api.calls.clear()
-    for _ in range(4):
-        sync.step()
-    assert api.calls[:2] == [cold, timer], "background queue did not age"
-    return {
-        "p0_first": True,
-        "p5_served_on_step": step + 1,
-        "p5_wait_at_20_steps_per_sec_ms": step * 1000 // STEPS,
-        "p0_checks": p0_reads,
-        "overdue_p5_preempted_new_p1": True,
-    }
+        db.execute("INSERT INTO accounts(account_id,network) VALUES('wx','WeChat')")
+        for p, (count, age_s) in enumerate(zip(MIX, (10, 10, 10, 3600, 8 * 86400))):
+            rows = [(f"P{p}-{n:05}",) for n in range(count * (size // 500))]
+            db.executemany("INSERT INTO chats(account_id,id,kind) VALUES('wx',?,'single')", rows)
+            db.executemany(
+                """INSERT INTO messages(account_id,chat_id,id,ts,timestamp,sender_id,is_sender,kind,text)
+                VALUES('wx',?,'1',?,?,?,0,'TEXT','sample')""",
+                [(cid, BASE - age_s * 1000, START.isoformat(), cid) for (cid,) in rows],
+            )
+        db.execute("INSERT INTO people(person_id,alias) SELECT id,id FROM chats")
+        db.execute("INSERT INTO person_tags SELECT person_id,'classmate',0 FROM people")
+        db.execute("INSERT INTO identities SELECT 'wx',person_id,person_id,0 FROM people")
+        social_lifecycle.enable(db, BASE - 60_000)
+        db.execute("""INSERT INTO social_inputs(msg_pk,person_id,account_id,chat_id,bound_ms,
+                   ts,direction,valid,state,dirty)
+                   SELECT msg_pk,sender_id,'wx',chat_id,0,ts,'peer',1,'done',0
+                   FROM messages WHERE substr(chat_id,1,2) IN ('P0','P1')""")
+        db.execute("""INSERT INTO social_grants(id,person_id,account_id,chat_id,sender_id,
+                   bound_ms,version,policy_version,capabilities,wait_minutes,daily_cap,
+                   allow_night,approved_ms,expires_ms)
+                   SELECT msg_pk,person_id,'wx',chat_id,person_id,0,1,1,'["reply.create"]',
+                   120,8,0,ts-1000,ts+86400000 FROM social_inputs WHERE chat_id LIKE 'P0-%'""")
+        db.execute("""INSERT INTO social_windows(person_id,account_id,chat_id,bound_ms,
+                   grant_id,first_pk,start_ms,due_ms,state,updated_ms)
+                   SELECT person_id,'wx',chat_id,0,msg_pk,msg_pk,ts,ts+7200000,'open',ts
+                   FROM social_inputs WHERE chat_id LIKE 'P0-%'""")
+        db.execute("""INSERT INTO social_events(person_id,account_id,chat_id,bound_ms,
+                   kind,phase,origin,last_ts,revision,updated_ms)
+                   SELECT person_id,'wx',chat_id,0,'game','requested',msg_pk,ts,1,ts
+                   FROM social_inputs WHERE chat_id LIKE 'P1-%'""")
+        social_buffer.ensure(db, BASE)
+        queues.ensure(db, BASE)
+    queues.tick(db, BASE, limit=size)
+    assert not db.execute("PRAGMA foreign_key_check").fetchone()
 
 
-def benchmark(size, seconds, *, legacy=False):
-    api = Fixture(size)
-    with closing(Archive(":memory:", lambda: api.now)) as store:
-        sync = api.seed(store)
-        reconnect = len(api.calls)
-        api.calls.clear()
+def contention():
+    """A sleeping DM wakes immediately, while an overdue check can overtake new work."""
+    with closing(Archive(":memory:")) as store:
         db = store.db
-        if not legacy:
-            groups = {
-                f"P{p}": n
-                for p, n in db.execute("SELECT lane,count(*) FROM social_schedule GROUP BY lane")
-            }
-            assert [groups[f"P{i}"] for i in range(1, 6)] == [n * (size // 500) for n in MIX], groups
-        for second in range(1, seconds + 1):
-            for tick in range(STEPS):
-                api.now = BASE + second + tick / STEPS
-                if not sync.step():
-                    break
-        assert not sync.retries, "synthetic reads failed"
+        seed(db, 500)
+        now = BASE + 1
+        with db:
+            db.execute("UPDATE social_db_schedule SET next_poll_ms=? WHERE chat_id='P3-00000'", (now,))
+            for _ in range(4):
+                queues.wake(db, "wx", "P4-00000", now)
+        assert queues.tick(db, now, limit=1) == 1
+        assert db.execute("SELECT person_id FROM social_db_checks").fetchall()[0][0] == "P4-00000"
+        assert queues.backlog(db, now) == (1, 0)
+        with db:
+            db.execute(
+                "UPDATE social_db_schedule SET queued_ms=? WHERE chat_id='P3-00000'", (now - 120001,)
+            )
+            queues.wake(db, "wx", "P4-00001", now + 1)
+        queues.tick(db, now + 1, limit=1)
+        assert (
+            db.execute("SELECT person_id FROM social_db_checks ORDER BY id DESC LIMIT 1").fetchone()[0]
+            == "P3-00000"
+        )
+        return {"wake_preempted_due": True, "duplicate_wakes_merged": True, "overdue_promoted": True}
+
+
+def benchmark(size, seconds):
+    with closing(Archive(":memory:")) as store:
+        db = store.db
+        seed(db, size)
+        groups = {
+            f"P{p}": n
+            for p, n in db.execute("SELECT priority,count(*) FROM social_db_schedule GROUP BY priority")
+        }
+        assert [groups[f"P{i}"] for i in range(5)] == [count * (size // 500) for count in MIX]
+        start = time.perf_counter()
+        total = 0
+        for i in range(1, seconds + 1):
+            total += queues.tick(db, BASE + 1000 * i)
+        elapsed = time.perf_counter() - start
+        waits = {}
+        for p, delay in db.execute("SELECT priority,wait_ms FROM social_db_checks"):
+            waits.setdefault(f"P{p}", []).append(delay)
+        assert sum(map(len, waits.values())) == total
+        assert not db.execute("SELECT 1 FROM social_db_checks WHERE analysis_queued>0").fetchone()
         assert not db.execute("SELECT 1 FROM social_apple_jobs").fetchone()
-        heads = len(api.calls)
-        nominal = size * (seconds // 30)
-        reached = Counter(api.calls)
-        timers = [reached[cid] for cid in api.catalog if cid.startswith("P1-")]
-        result = {
+        assert not db.execute("SELECT 1 FROM social_db_checks WHERE person_id LIKE 'P4-%'").fetchone()
+        assert not db.execute("SELECT 1 FROM social_inputs WHERE state!='done'").fetchone()
+        if seconds >= 3900:
+            assert db.execute("SELECT count(DISTINCT person_id) FROM social_db_checks").fetchone()[
+                0
+            ] == size - MIX[4] * (size // 500)
+        return {
             "contacts": size,
             "seconds": seconds,
-            "reconnect_heads": reconnect,
-            "periodic_heads": heads,
-            "distinct_periodic": len(reached),
-            "min_timer_checks": min(timers),
-            "old_30s_nominal": nominal,
-        }
-        if legacy:
-            return {**result, "mode": "legacy"}
-        if seconds >= 3900:
-            assert len(reached) == size, "a complete background cycle did not run"
-            assert min(timers) > seconds // 30, "timers checked less often than the old loop"
-            assert heads < nominal // 2, "unexpected head volume"
-        waits = {}
-        for rank, delay in db.execute(
-            "SELECT priority,wait_ms FROM social_check_log WHERE at_ms>?", (BASE * 1000,)
-        ):
-            waits.setdefault(f"P{rank}", []).append(delay)
-        assert sum(map(len, waits.values())) == heads, "check log diverged from upstream reads"
-        return {
-            **result,
-            "mode": "adaptive",
             "initial_queues": groups,
-            "fewer_vs_nominal_percent": round(100 * (1 - heads / nominal), 2),
+            "database_checks": total,
+            "sleeping_periodic_checks": 0,
+            "analysis_queued": 0,
+            "tick_wall_ms": round(elapsed * 1000),
             "queues": {
-                k: {
-                    "heads": len(v),
-                    "p95_wait_ms": sorted(v)[(95 * len(v) - 1) // 100],
-                    "max_wait_ms": max(v),
+                label: {
+                    "checks": len(delays),
+                    "p95_wait_ms": sorted(delays)[(95 * len(delays) - 1) // 100],
+                    "max_wait_ms": max(delays),
                 }
-                for k, v in sorted(waits.items())
+                for label, delays in sorted(waits.items())
             },
         }
 
@@ -221,23 +138,12 @@ def main():
         "--sizes", type=int, choices=(500, 1000, 5000), nargs="+", default=[500, 1000, 5000]
     )
     parser.add_argument("--seconds", type=int, default=3900, help="simulated duration, 30 to 6000 s")
-    parser.add_argument(
-        "--legacy",
-        action="store_true",
-        help="use the v1.7.0 package on PYTHONPATH for the 30s control run",
-    )
     args = parser.parse_args()
     if not 30 <= args.seconds <= 6000:
         parser.error("select a duration between 30 and 6000 s")
-    if args.legacy:
-        if hasattr(social_poll, "schedule"):
-            parser.error("--legacy requires v1.7.0 on PYTHONPATH")
-    else:
-        api = Fixture(500)
-        with closing(Archive(":memory:", lambda: api.now)) as store:
-            print(json.dumps({"contention": check_contention(api.seed(store))}), flush=True)
+    print(json.dumps({"contention": contention()}), flush=True)
     for size in args.sizes:
-        print(json.dumps(benchmark(size, args.seconds, legacy=args.legacy)), flush=True)
+        print(json.dumps(benchmark(size, args.seconds)), flush=True)
 
 
 if __name__ == "__main__":

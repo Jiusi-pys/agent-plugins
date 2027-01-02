@@ -13,7 +13,16 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import social_apple, social_audit, social_context, social_grants, social_plan, social_poll
+from . import (
+    social_apple,
+    social_audit,
+    social_buffer,
+    social_context,
+    social_grants,
+    social_plan,
+    social_poll,
+    social_scheduler,
+)
 from .followup_rules import MINUTE, ZONE, compact, triage_excluded
 from .followup_store import connect, milliseconds
 from .wechat_listener import transaction
@@ -146,6 +155,15 @@ def capture(db, m, now):
     if not peer or m["ts"] < peer[2] or (not m["is_sender"] and m["sender_id"] != peer[0]):
         return
     person = peer[1]
+    buffered = social_buffer.enabled(db)
+    policy = social_buffer.mode(db, person) if buffered else None
+    if buffered:
+        if policy == "archive":
+            social_buffer.note(db, person, m["ts"], m["msg_pk"])
+        if policy in ("filter", "archive"):
+            return
+        if m["ts"] < int(db.execute("SELECT value FROM meta WHERE key='social_db_since'").fetchone()[0]):
+            return
     owner = bool(m["is_sender"])
     valid = not triage_excluded(db, person) and (not owner or _manual(db, m))
 
@@ -166,12 +184,16 @@ def capture(db, m, now):
             m["ts"],
             "owner" if owner else "peer",
             int(valid),
-            "queued" if valid else "ignored",
+            ("buffered" if policy == "close" else "local" if policy == "review" else "queued")
+            if valid
+            else "ignored",
             int(valid),
             grant("reply.complete" if owner else "reply.create"),
-            grant("game.create"),
+            grant("game.create") if policy != "review" else None,
         ),
     )
+    if valid and buffered:
+        social_buffer.record(db, _input(db, m["msg_pk"]), policy, now)
 
 
 def _current(db, r):
@@ -286,9 +308,23 @@ def _windows(db, scope, now):
         AND (grant_id<>? OR bound_ms<>?)""",
         (now, scope[1], scope[2], g["id"], scope[3]),
     )
-    due = first["ts"] + g["wait_minutes"] * MINUTE
+    sliding = social_buffer.enabled(db)
+    due = (
+        social_buffer.gated_due(db, first, now) if sliding else first["ts"] + g["wait_minutes"] * MINUTE
+    )
     if w:
-        if w["first_pk"] != first["msg_pk"]:
+        # A claimed or completed item is the only reminder for this round.
+        if sliding and w["state"] == "notified":
+            if db.execute(
+                """SELECT 1 FROM social_effects e WHERE e.window_id=? AND e.capability='reply.create'
+                AND e.state IN ('waiting','apple_pending')""",
+                (w["id"],),
+            ).fetchone():
+                db.execute(
+                    "UPDATE social_windows SET due_ms=?,updated_ms=? WHERE id=?", (due, now, w["id"])
+                )
+            return
+        if w["first_pk"] != first["msg_pk"] or w["due_ms"] != due:
             db.execute(
                 "UPDATE social_windows SET first_pk=?,start_ms=?,due_ms=?,updated_ms=? WHERE id=?",
                 (first["msg_pk"], first["ts"], due, now, w["id"]),
@@ -434,6 +470,14 @@ READY = """EXISTS(SELECT 1 FROM chats c JOIN accounts a USING(account_id)
 def _checked_context(db, row):
     """Isolate stale triggers at claim and commit, including pre-upgrade repairs."""
     pk = row["msg_pk"]
+    if social_buffer.enabled(db) and not social_buffer.can_analyze(db, pk):
+        # A promotion cannot retroactively grant inference for old ordinary messages.
+        db.execute(
+            """UPDATE social_inputs SET state='local',lease=0,engine='local'
+            WHERE msg_pk=? AND state IN ('queued','running','buffered')""",
+            (pk,),
+        )
+        return None
     if _current(db, row):
         events = _events(db, row)
         try:
@@ -533,6 +577,8 @@ def analyze_one(db, *, clock=milliseconds, extract=None, propose=None, replay=Fa
                 fact_engine=fact_engine,
             )
             db.execute("UPDATE social_inputs SET state='done',engine=? WHERE msg_pk=?", (engine, pk))
+            if not replay and social_buffer.enabled(db) and fact_engine in {"model", "fixture"}:
+                social_buffer.analyzed(db, live["person_id"], live["ts"], pk, now)
     return True
 
 
@@ -547,7 +593,8 @@ def _dispatch(db, item, now):
         if event["phase"] != "accepted" or event["due_ms"] != item["due_ms"] or item["due_ms"] <= now:
             return "review"
         if db.execute(
-            f"""SELECT 1 FROM social_inputs WHERE {SCOPE} AND state IN ('queued','running')""", _scope(r)
+            f"""SELECT 1 FROM social_inputs WHERE {SCOPE} AND state IN ('buffered','queued','running')""",
+            _scope(r),
         ).fetchone():
             return "waiting"
     elif (
@@ -559,9 +606,25 @@ def _dispatch(db, item, now):
         ).fetchone()
     ):
         return "review"
-    if now - item["created_ms"] > 15 * MINUTE:
+    buffered = social_buffer.enabled(db)
+    if (not buffered or cap == "game.create") and now - item["created_ms"] > 15 * MINUTE:
         return "expired"
-    if not social_poll.fresh(db, r["account_id"], r["chat_id"], r["ts"], now):
+    barrier = r["ts"]
+    if cap == "reply.create" and social_buffer.enabled(db):
+        barrier = db.execute(
+            "SELECT due_ms FROM social_windows WHERE id=?", (item["window_id"],)
+        ).fetchone()[0]
+        if now < barrier:
+            return "waiting"
+        if now > barrier + 15 * MINUTE:
+            return "expired"
+    if buffered and cap == "reply.complete" and g["execution"] == "apple":
+        # Reserve only the idempotent job. The Mac claim still requires a
+        # fresh real head, the original receipt, the same binding and quota.
+        binding = social_grants.apple_binding(db, g["id"])
+        return social_apple.reserve(db, item, binding) if binding else "blocked"
+    if not social_poll.fresh(db, r["account_id"], r["chat_id"], barrier, now):
+        social_poll.request(db, r["account_id"], r["chat_id"], now)
         return "waiting"
     if g["execution"] == "apple":
         binding = social_grants.apple_binding(db, g["id"])
@@ -589,7 +652,8 @@ def _late_replies(db, now):
         if (
             reply
             and reply["watch_id"] == item["grant_id"]
-            and reply["ts"] <= now <= reply["ts"] + 15 * MINUTE
+            and reply["ts"] <= now
+            and (social_buffer.enabled(db) or now <= reply["ts"] + 15 * MINUTE)
             and _grant(db, reply, now, "reply.complete")
         ):
             _effect(
@@ -606,6 +670,7 @@ def _late_replies(db, now):
 def reconcile(db, now):
     """One serializable pass. Owner replies and withdrawals always win over timers."""
     with transaction(db):
+        buffered = social_buffer.enabled(db)
         social_apple.sync(db, now)
         stale = db.execute(
             f"""SELECT * FROM social_events WHERE {ACTIVE}
@@ -623,6 +688,10 @@ def reconcile(db, now):
             db.execute("UPDATE social_inputs SET dirty=0 WHERE msg_pk=?", (row["msg_pk"],))
         for scope in dict.fromkeys(map(_scope, changes)):
             _windows(db, scope, now)
+        if buffered:
+            for r in changes:
+                if r["state"] == "local":
+                    social_buffer.record_local_audit(db, r, now)
         for w in db.execute("SELECT * FROM social_windows WHERE state='open'").fetchall():
             first = _input(db, w["first_pk"])
             g = _grant(db, first, now, "reply.create")
@@ -632,11 +701,31 @@ def reconcile(db, now):
             elif now - w["due_ms"] > 15 * MINUTE:
                 status = "expired"
             elif (
+                buffered
+                and now >= w["due_ms"]
+                and social_buffer.has_unfinished(db, w["person_id"], w["id"])
+            ):
+                status = "merged"
+            elif (
+                buffered
+                and now >= w["due_ms"]
+                and not social_poll.fresh(db, w["account_id"], w["chat_id"], w["due_ms"], now)
+            ):
+                social_poll.request(db, w["account_id"], w["chat_id"], now)
+            elif (
                 now >= w["due_ms"]
                 and social_poll.fresh(db, w["account_id"], w["chat_id"], w["due_ms"], now)
-                and not social_grants.quiet(g, now + MINUTE, "reply.create")
+                and not social_grants.quiet(g, social_apple.alarm(db, now), "reply.create")
             ):
-                _effect(db, first, "reply.create", g["id"], now, window=w["id"], due=now + MINUTE)
+                _effect(
+                    db,
+                    first,
+                    "reply.create",
+                    g["id"],
+                    now,
+                    window=w["id"],
+                    due=social_apple.alarm(db, now),
+                )
                 status = "notified"
             if status:
                 db.execute(
@@ -761,7 +850,7 @@ def overview(db, person_id=None, limit=30):
         "SELECT count(*) FROM social_inputs x"
         + where
         + (" AND " if where else " WHERE ")
-        + "state IN ('queued','running')",
+        + "state IN ('buffered','queued','running')",
         args,
     ).fetchone()[0]
     return result
@@ -782,6 +871,8 @@ def serve(data, config):
         while "WeChat" in (config / "networks").read_text().splitlines():
             try:
                 now = milliseconds()
+                if social_buffer.enabled(db):
+                    social_scheduler.tick(db, now)
                 reconcile(db, now)
                 if now - heartbeat >= 10000:
                     with db:

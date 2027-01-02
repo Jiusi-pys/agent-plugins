@@ -36,7 +36,9 @@ WantedBy=default.target
 EOF
 sed -e 's/social-triage/social-context/g' -e 's/^Description=.*/Description=WeChat conversation analysis and local simulation/' \
   "$dir/beeper-personal-social-triage.service" > "$dir/beeper-personal-social-context.service"
+sed -e 's/social-triage/social-digest/g' -e 's/^Description=.*/Description=Social evening report and owner feedback/' \
+  "$dir/beeper-personal-social-triage.service" > "$dir/beeper-personal-social-digest.service"
 systemctl --user daemon-reload
-systemctl --user enable beeper-personal-social-{triage,context}.service
+systemctl --user enable beeper-personal-social-{triage,context,digest}.service
 scripts/run.sh social-enable
-systemctl --user restart beeper-personal-social-{triage,context}.service
+systemctl --user restart beeper-personal-social-{triage,context,digest}.service
