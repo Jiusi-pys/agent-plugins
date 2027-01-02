@@ -121,7 +121,7 @@ class Sync:
         for cid in list(self.deletions):
             targets = keys.get(cid, ())
             if len(targets) == 1:
-                self.store.delete(targets[0], self.deletions.pop(cid))
+                self.delete_messages(targets[0], self.deletions.pop(cid))
         self.force_heads = False
         self.store.meta(last_error="catalog" if had_error else "")
         if self.poll and had_error:
@@ -165,7 +165,7 @@ class Sync:
                 return
         key = targets[0]
         if kind == "message.deleted":
-            self.store.delete(key, event.get("ids") or [])
+            self.delete_messages(key, event.get("ids") or [])
         elif kind == "message.upserted":
             if self.inbox:
                 self.inbox.notify(key, event.get("ids") or [])
@@ -182,13 +182,56 @@ class Sync:
                         self.edits.popitem(last=False)
         self.front[key] = None
 
+    def delete_messages(self, key, ids):
+        # Resolve withdrawals by the original verified binding, never by
+        # timestamp, order, text or a bare integer from a different chat.
+        if not self.poll:
+            self.store.delete(key, ids)
+            return
+        for mid in ids:
+            if not isinstance(mid, str) or not mid:
+                continue
+            canonical = self.poll.canonical(key, mid)
+            self.store.delete(key, [canonical])
+            if canonical != mid:
+                self.poll.resolved(key, mid)
+                self.edits.pop((key, mid), None)
+
     def lookup(self):
         (key, mid), _ = self.edits.popitem(last=False)
         if key in self.keys.get(key[1], ()):
             try:
-                row = self.api.lookup(key[1], mid)
+                event = mid.startswith("$") and hasattr(self.api, "lookup_event")
+                row = self.api.lookup_event(key[1], mid) if event else self.api.lookup(key[1], mid)
                 if row:
-                    self.store.upsert(key, [row])
+                    if (row.get("accountID"), row.get("chatID")) != key:
+                        raise BeeperError("Lookup crossed chat scope")
+                    canonical = row.get("id")
+                    if canonical != mid:
+                        if not (
+                            event
+                            and isinstance(canonical, str)
+                            and canonical.isascii()
+                            and canonical.isdecimal()
+                        ):
+                            raise BeeperError("Unverified message mapping")
+                        if self.poll and self.poll.canonical(key, mid) not in (mid, canonical):
+                            raise BeeperError("Inconsistent event mapping")
+                    withdrawn = (
+                        canonical != mid
+                        and self.store.db.execute(
+                            "SELECT 1 FROM messages WHERE account_id=? AND chat_id=? AND id=? AND deleted=1",
+                            (*key, mid),
+                        ).fetchone()
+                    )
+                    if withdrawn:
+                        self.store.delete(key, [canonical])
+                    else:
+                        self.store.upsert(key, [row])
+                    if self.poll and canonical != mid:
+                        self.poll.remember(key, mid, canonical)
+                        if self.inbox:
+                            self.inbox.notified.discard((*key, mid))
                     # A known edit can lie outside the head. Do not clear the durable hint
                     # until the exact ID has been verified (or definitively failed to send).
                     status = row.get("sendStatus")

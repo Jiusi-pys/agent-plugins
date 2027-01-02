@@ -133,3 +133,25 @@ def test_invalid_inputs_and_send_blocked_before_http(client):
     with pytest.raises(BeeperError):
         api.send(CHAT["id"], "must not be sent")
     assert not requests
+
+
+def test_matrix_hint_needs_matching_canonical_get(client):
+    api, requests, responses = client
+    responses.extend([MSG, MSG])
+    assert api.lookup_event(CHAT["id"], "$test:example.org") == MSG
+    assert len(requests) == 2 and requests[-1].path.endswith("/12")
+    for wrong in (
+        dict(MSG, accountID="another"),
+        dict(MSG, senderID="other"),
+        dict(MSG, id="13"),
+        dict(MSG, chatID="different"),
+        httpx.Response(404),
+    ):
+        responses.extend([MSG, wrong])
+        with pytest.raises(BeeperError):
+            api.lookup_event(CHAT["id"], "$test:example.org")
+    responses.append(dict(MSG, id="not-a-number"))
+    with pytest.raises(BeeperError):
+        api.lookup_event(CHAT["id"], "$test:example.org")
+    responses.append(httpx.Response(404))
+    assert api.lookup_event(CHAT["id"], "$not-ready:example.org") is None

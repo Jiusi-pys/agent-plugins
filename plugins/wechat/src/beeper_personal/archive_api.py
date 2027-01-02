@@ -67,6 +67,35 @@ class ArchiveAPI(Beeper):
             raise BeeperError("Message lookup mismatch")
         return row
 
+    def lookup_event(self, chat_id: str, event_id: str):
+        """A Matrix event hint may dereference to Beeper's numeric message ID.
+
+        Only a second, exact read of the canonical ID can confirm the mapping.
+        Normal message lookups retain strict ID equality.
+        """
+        if not event_id.startswith("$"):
+            return self.lookup(chat_id, event_id)
+        row = self._request(f"chats/{_segment(chat_id)}/messages/{_segment(event_id)}", pending=True)
+        if row is None:
+            return None
+        if (
+            not isinstance(row, dict)
+            or row.get("chatID") != chat_id
+            or not _present(row.get("accountID"))
+        ):
+            raise BeeperError("Event scope mismatch")
+        mid = row.get("id")
+        if mid == event_id:
+            return row
+        if not isinstance(mid, str) or not mid.isascii() or not mid.isdecimal():
+            raise BeeperError("Invalid event reference")
+        exact = self.lookup(chat_id, mid)
+        if not exact or any(
+            row.get(k) != exact.get(k) for k in ("accountID", "senderID", "timestamp", "isSender")
+        ):
+            raise BeeperError("Event confirmation mismatch")
+        return exact
+
     def message_page(self, chat_id: str, cursor: str | None = None) -> tuple[list[dict], str | None]:
         """Return raw internal rows including tombstones. The caller must check accountID."""
         rows, older = self._page(f"chats/{_segment(chat_id)}/messages", cursor)

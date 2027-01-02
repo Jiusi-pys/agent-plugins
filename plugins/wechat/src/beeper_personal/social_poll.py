@@ -24,6 +24,10 @@ def ensure(db):
         account_id TEXT NOT NULL, chat_id TEXT NOT NULL, message_id TEXT NOT NULL,
         direct INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(account_id,chat_id,message_id),
         FOREIGN KEY(account_id,chat_id) REFERENCES social_polls ON DELETE CASCADE) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS social_poll_aliases(
+        account_id TEXT NOT NULL, chat_id TEXT NOT NULL, event_id TEXT NOT NULL, message_id TEXT NOT NULL,
+        PRIMARY KEY(account_id,chat_id,event_id),
+        FOREIGN KEY(account_id,chat_id,message_id) REFERENCES messages(account_id,chat_id,id)) WITHOUT ROWID""")
     db.execute("""CREATE INDEX IF NOT EXISTS social_poll_peers
         ON messages(account_id,sender_id,chat_id) WHERE deleted=0 AND is_sender=0""")
 
@@ -234,6 +238,30 @@ class Poll:
             and a.get("status", "connected") == "connected"
             for a in api.accounts()
         )
+
+    def canonical(self, key, mid):
+        if (
+            not isinstance(mid, str)
+            or not mid.startswith("$")
+            or not _has(self.db, "social_poll_aliases")
+        ):
+            return mid
+        match = self.db.execute(
+            """SELECT message_id FROM social_poll_aliases
+            WHERE account_id=? AND chat_id=? AND event_id=?""",
+            (*key, mid),
+        ).fetchone()
+        return match[0] if match else mid
+
+    def remember(self, key, mid, canonical):
+        if mid == canonical or not _has(self.db, "social_poll_aliases"):
+            return
+        with self.db:
+            self.db.execute(
+                """INSERT OR IGNORE INTO social_poll_aliases
+                SELECT account_id,chat_id,?,? FROM social_polls WHERE account_id=? AND chat_id=?""",
+                (mid, canonical, *key),
+            )
 
     def resolved(self, key, mid):
         if not enabled(self.db):

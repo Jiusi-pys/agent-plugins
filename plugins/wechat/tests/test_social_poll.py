@@ -312,3 +312,72 @@ def test_deadline_rechecks_account_status_before_catalog_refresh(watcher):
     t.now[0] += 5
     assert t.s.step()
     assert not t.fresh() and len(t.pages) == 1
+
+
+def test_matrix_event_alias_replay_edit_and_scoped_delete(watcher):
+    t = watcher
+    event_id, mid = "$fixture:example.org", "34567"
+    calls = []
+    canonical = message(mid, "晚点聊", 1)
+    t.now[0] += 2
+    t.api.items.insert(0, canonical.copy())
+
+    def lookup_event(chat_id, raw_id):
+        assert (chat_id, raw_id) == (KEY[1], event_id)
+        calls.append(raw_id)
+        return canonical.copy()
+
+    t.api.lookup_event = lookup_event
+    frame = {"type": "message.upserted", "chatID": KEY[1], "ids": [event_id]}
+    for _ in range(2):
+        t.s.event(frame)
+        assert not t.fresh()
+        drain(t.s)
+        assert t.fresh() and not t.db.execute("SELECT 1 FROM social_poll_pending").fetchone()
+        assert tuple(
+            t.db.execute("""SELECT account_id,chat_id,event_id,message_id
+            FROM social_poll_aliases""").fetchone()
+        ) == (*KEY, event_id, mid)
+        assert (
+            t.db.execute("SELECT count(*) FROM messages WHERE id IN (?,?)", (event_id, mid)).fetchone()[
+                0
+            ]
+            == 1
+        )
+        assert t.ids() == {mid}
+    assert calls
+    # The event lookup sees the edit before the cached first page does.
+    canonical.update(text="改到八点", editedTimestamp="2031-01-02T10:00:02+08:00")
+    t.s.event(frame)
+    drain(t.s)
+    assert t.db.execute("SELECT text FROM messages WHERE id=?", (mid,)).fetchone()[0] == "改到八点"
+    assert t.fresh() and not t.db.execute("SELECT 1 FROM social_poll_pending").fetchone()
+    # Reuse both identifiers in a different DM and a different account.
+    with t.db:
+        t.db.execute("INSERT INTO accounts(account_id,network) VALUES('b','WeChat')")
+        for key in (("a", "other"), ("b", "chat")):
+            t.db.execute("INSERT INTO chats(account_id,id,kind) VALUES(?,?,'single')", key)
+            t.db.execute(
+                """INSERT INTO messages(account_id,chat_id,id,ts,timestamp,text)
+                VALUES(?,?,?,1,?,'保留')""",
+                (*key, mid, canonical["timestamp"]),
+            )
+            t.db.execute("INSERT INTO social_polls(account_id,chat_id) VALUES(?,?)", key)
+            t.db.execute(
+                """INSERT INTO social_poll_aliases(account_id,chat_id,event_id,message_id)
+                VALUES(?,?,?,?)""",
+                (*key, event_id, mid),
+            )
+    t.s.event({**frame, "type": "message.deleted"})
+    drain(t.s)
+    assert list(
+        map(
+            tuple,
+            t.db.execute(
+                """SELECT account_id,chat_id,deleted,text
+        FROM messages WHERE id=? ORDER BY account_id,chat_id""",
+                (mid,),
+            ),
+        )
+    ) == [(*KEY, 1, None), ("a", "other", 0, "保留"), ("b", "chat", 0, "保留")]
+    assert t.fresh() and not t.db.execute("SELECT 1 FROM social_poll_pending").fetchone()
