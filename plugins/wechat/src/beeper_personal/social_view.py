@@ -3,7 +3,7 @@
 import time
 from collections import defaultdict
 
-from .followup_rules import intake_mode
+from .followup_rules import RELATIONS, resolve_intake
 from .followup_store import EVENTS, connect
 from .social_triage import ROUTES, overview
 
@@ -95,11 +95,11 @@ def project(data):
             FROM people p WHERE EXISTS(SELECT 1 FROM identities JOIN accounts USING(account_id)
             WHERE person_id=p.person_id AND network='WeChat') ORDER BY alias,person_id"""):
             tags = db.execute(
-                """SELECT name,is_primary,muted FROM person_tags JOIN tags USING(tag_id)
-                      WHERE person_id=? ORDER BY is_primary DESC,name""",
+                """SELECT name,tag_id,muted FROM person_tags JOIN tags USING(tag_id)
+                      WHERE person_id=? ORDER BY tag_id""",
                 (uid,),
             ).fetchall()
-            mode = intake_mode(db, uid)
+            mode = resolve_intake({r[1] for r in tags})
             silent = bool(muted or any(r[2] for r in tags))
             users.append(
                 {
@@ -109,7 +109,7 @@ def project(data):
                     "excluded": mode == "excluded",
                     "intake_mode": mode,
                     "report_allowed": mode != "excluded" and not silent,
-                    "primary_tag": next((r[0] for r in tags if r[1]), "未分类"),
+                    "relations": [r[0] for r in tags if r[1] in RELATIONS],
                     "muted": silent,
                     "pending": n,
                 }

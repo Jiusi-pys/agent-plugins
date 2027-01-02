@@ -23,7 +23,7 @@ def db(tmp_path, monkeypatch):
         INSERT INTO people(person_id,alias) VALUES ('p','demo'),('q','other');
         INSERT INTO identities(account_id,sender_id,person_id,enabled_since_ms)
           VALUES ('wx','friend','p',2),('alt','friend','p',2),('wx','other','q',2);
-        INSERT INTO person_tags VALUES ('p','classmate',1),('q','classmate',1);
+        INSERT INTO person_tags VALUES ('p','classmate',0),('q','classmate',0);
     """)
     with db:
         for n in range(1, 7):

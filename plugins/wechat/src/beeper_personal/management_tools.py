@@ -115,7 +115,7 @@ def _contacts(db, status, q, tag):
                     "report_allowed": person["intake_mode"] != "excluded"
                     and not person["muted"]
                     and muted_tags.isdisjoint(person["tags"]),
-                    **{k: person[k] for k in ("person_id", "alias", "tags", "primary_tag", "muted")},
+                    **{k: person[k] for k in ("person_id", "alias", "tags", "relations", "muted")},
                 }
             )
     if not tag and status != "bound":
@@ -160,8 +160,8 @@ def _profile(db, catalog, person_id):
             source = "person_subscription"
         elif person["wait_minutes"] is not None:
             source = "person"
-        elif event["tag_wait_ms"].get(person["primary_tag"]) is not None:
-            source = "primary_tag"
+        elif any(event["tag_wait_ms"][t] is not None for t in tags):
+            source = "tag_minimum"
         else:
             source = "default"
         subscriptions.append(
@@ -265,6 +265,7 @@ def _contact_request(db, request):
         ]
         body = dict(old)
         body.pop("intake_mode")
+        body.pop("relations")
     else:
         if request["rule_version"] is not None:
             raise ValueError("新绑定不应指定规则版本")
@@ -291,12 +292,12 @@ def _contact_request(db, request):
     body.update({k: v for k, v in request.items() if v is not None})
     if body["wait_minutes"] == "default":
         body["wait_minutes"] = None
-    if not body.get("alias") or not body.get("primary_tag"):
-        raise ValueError("请提供联系人别名和主关系标签")
+    if not body.get("alias"):
+        raise ValueError("请提供联系人别名")
     body["alias"] = body["alias"].strip()
     for k in ("tags", "include", "exclude"):
         body[k] = sorted(set(body[k]))
-    body["tags"] = sorted(set(body["tags"]) | {body["primary_tag"]})
+    board.validate_tags(set(body["tags"]))
     return body, prior, (identity, catalog["tags"], catalog["events"])
 
 
@@ -454,13 +455,13 @@ def register_management(mcp, path, *, writable):
 
     @mcp.tool(annotations=READ)
     def list_wechat_rules(person_id: Person | None = None) -> dict[str, Any]:
-        """查询 inbox_policy、关系标签和事件模板。仅主关系家人、伴侣可自动建事项。同学只按需通知，商家或陌生人不分析、不上报。可指定 person_id 核对实际权限。"""
+        """查询 inbox_policy、平级关系、互斥与合并规则和事件模板。可指定 person_id 核对生效范围。"""
         with _connection(path) as db:
             catalog = board.relationships(db)
             result = {
                 "tags": catalog["tags"],
                 "events": catalog["events"],
-                "primary_tags": list(board.RELATIONS),
+                "relation_tags": list(board.RELATIONS),
                 "inbox_policy": board.INBOX_POLICY,
             }
             if person_id is not None:
@@ -491,7 +492,6 @@ def register_management(mcp, path, *, writable):
     @mcp.tool(annotations=WRITE)
     def manage_wechat_contact(
         alias: Annotated[str, Field(min_length=1, max_length=60)] | None = None,
-        primary_tag: Literal[*board.RELATIONS] | None = None,
         tags: list[str] | None = None,
         include: list[str] | None = None,
         exclude: list[str] | None = None,
@@ -505,13 +505,12 @@ def register_management(mcp, path, *, writable):
         preview: StrictBool = True,
         confirmation_token: Person | None = None,
     ) -> dict[str, Any]:
-        """新绑定需 msg_pk、alias、primary_tag。修改需 person_id 和最新 rule_version。未传字段沿用，数组全量替换，wait_minutes 用 default 恢复模板。
-        仅主关系家人、伴侣可自动建事项。同学仅按需通知。商家或陌生人任一标签排除分析与上报，附加关系与个人订阅无法扩大权限。静默保留本地分析、阻止上报。
+        """新绑定需 msg_pk、alias、tags。修改需 person_id 和最新 rule_version。未传字段沿用，数组全量替换，wait_minutes 用 default 恢复模板。
+        tags 平级去重，至少一个关系 classmate、family、partner、merchant、stranger。stranger 仅与 silent 兼容。商家或陌生人跳过分析。其余含家人或伴侣可按订阅自动跟进，同学单独仅通知。
         默认预览。向用户展示目标、规则前后差异和影响数，隐藏凭据。仅获明确批准后十分钟内按原参数附 preview=false 和 confirmation_token 执行。不发消息。"""
         request = {
             "op": "person",
             "alias": alias,
-            "primary_tag": primary_tag,
             "tags": tags,
             "include": include,
             "exclude": exclude,

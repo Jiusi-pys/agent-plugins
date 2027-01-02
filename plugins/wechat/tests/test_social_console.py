@@ -41,7 +41,7 @@ def test_exclusive_owner(monkeypatch, tmp_path):
 
 
 def test_board_pages_and_anonymous_counts(ctx, browser):
-    ctx.db.execute("insert into person_tags values('p','family',1)")
+    ctx.db.execute("insert into person_tags values('p','family',0)")
     ctx.db.commit()
     for page in web.PAGES:
         r = browser.get(page)
@@ -64,7 +64,7 @@ def test_notify_only_has_reports_and_saved_settings_but_no_planning_paths(ctx, b
     social_triage.enable(ctx.db, ctx.now)
     ctx.incoming("notice")
     with ctx.db:
-        ctx.db.execute("INSERT INTO person_tags VALUES ('p','family',0),('p','classmate',1)")
+        ctx.db.execute("INSERT INTO person_tags VALUES ('p','classmate',0)")
         ctx.db.execute("INSERT INTO person_subscriptions VALUES ('p','plan_confirm',1,NULL)")
         ctx.db.execute(
             """INSERT INTO social_triage(msg_pk,person_id,queued_ms,state,notice,reason)
@@ -81,6 +81,7 @@ def test_notify_only_has_reports_and_saved_settings_but_no_planning_paths(ctx, b
     user = browser.get("/api/view").json()["users"][0]
     assert user["intake_mode"] == "notify_only" and user["muted"] and not user["report_allowed"]
     with ctx.db:
+        ctx.db.execute("DELETE FROM person_tags WHERE tag_id='classmate'")
         ctx.db.execute("INSERT INTO person_tags VALUES('p','stranger',0)")
     user = browser.get("/api/view").json()["users"][0]
     assert user["intake_mode"] == "excluded" and user["excluded"] and not user["report_allowed"]
@@ -89,7 +90,7 @@ def test_notify_only_has_reports_and_saved_settings_but_no_planning_paths(ctx, b
 
 def test_muted_partner_can_create_local_plan_without_reporting(ctx, browser):
     with ctx.db:
-        ctx.db.execute("INSERT INTO person_tags VALUES('p','partner',1),('p','silent',0)")
+        ctx.db.execute("INSERT INTO person_tags VALUES('p','partner',0),('p','silent',0)")
     ctx.incoming("plan", text="明天早上九点在校门口见。")
     with ctx.db:
         pk = ctx.db.execute("SELECT msg_pk FROM messages WHERE id='plan'").fetchone()[0]
@@ -177,7 +178,7 @@ def test_private_editors_reuse_validated_management_only(ctx, browser):
         assert "X-Social-CSRF" in content and "X-Wechat-Dashboard" not in content
     view = browser.get("/api/board-state?scope=relationships").json()
     person = view["people"][0]
-    person.update(op="person", primary_tag="family", alias="QA")
+    person.update(op="person", tags=["family"], alias="QA")
     assert (
         browser.post("/api/board-change", json=person, headers={"X-Social-CSRF": "bad"}).status_code
         == 403
@@ -186,3 +187,17 @@ def test_private_editors_reuse_validated_management_only(ctx, browser):
     assert browser.get("/api/view").json()["users"][0]["alias"] == "QA"
     assert browser.post("/api/board-change", json=SEND).status_code == 400
     assert not ctx.q.jobs() and not ctx.posts
+
+
+def test_combined_relationships_unique_paths(ctx, browser):
+    with ctx.db:
+        ctx.db.execute(
+            "INSERT INTO person_tags VALUES ('p','family',0),('p','classmate',0),('p','partner',0)"
+        )
+    view = browser.get("/api/view").json()
+    user = view["users"][0]
+    assert set(user["relations"]) == {"家人", "伴侣", "同学"} and "primary_tag" not in user
+    assert user["intake_mode"] == "planning"
+    flows = view["flows"]
+    assert len(flows) == len({(f["event_id"], f["action_id"]) for f in flows}) == 9
+    assert sum(f["action_id"] == "task.plan" for f in flows) == 1

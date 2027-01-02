@@ -88,6 +88,9 @@ label>input, label>select{margin-top:6px}
 .fields{display:grid;gap:20px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
 #intake{display:flex;align-items:flex-start;gap:9px;line-height:1.65}
+#conflict{padding:12px;border-radius:10px;font-size:14px}
+#conflict .row{margin-top:8px;justify-content:flex-start}
+#conflict button{font-size:13px}
 .chip{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;position:relative;border:1px solid #d6e3dc;border-radius:9px;padding:6px 13px;color:#36524d}
 .chip input,.toggle input{position:absolute;inset:0;margin:0;min-height:0;height:100%;opacity:0;cursor:pointer}
 .chip:has(:checked){background:var(--tint);border-color:#77b89f;color:#056347;font-weight:500}
@@ -224,8 +227,16 @@ footer{margin:14px 0 25px}
             <label>联系人别名<input id="alias" name="alias" required maxlength="60" placeholder="仅在本机显示"></label>
             <label>回复宽限 <small>（分钟，留空跟随模板）</small><input id="wait" name="wait_minutes" type="number" placeholder="跟随模板" min="1" max="10080" step="1"></label>
           </div>
-          <fieldset><legend>主关系 <small>· 选一项</small></legend><div id="primary" class="chips"></div></fieldset>
-          <fieldset><legend>额外标签 <small>· 可多选</small></legend><div id="extra" class="chips"></div></fieldset>
+          <fieldset><legend>关系标签 <small>· 可多选，至少一项</small></legend><div id="relations" class="chips"></div></fieldset>
+          <fieldset><legend>功能标签 <small>· 可选</small></legend><div id="features" class="chips"></div></fieldset>
+          <small>陌生人只能与静默标签同选。商家可以与其他熟人关系同选，所有来信均不分析、不上报。</small>
+          <div id="conflict" class="warn" hidden>
+            <div role="alert">陌生人与已选标签冲突。移除陌生人可能开启分析，请先调整选择，再核对预览并保存。静默标签会保留。</div>
+            <div class="row">
+              <button id="keepStranger" type="button">只保留陌生人关系</button>
+              <button id="removeStranger" type="button">移除陌生人</button>
+            </div>
+          </div>
           <div id="intake" role="status"></div>
           <div class="row spread mute-line">
             <label class="toggle"><span class="switch"><input id="muted" name="muted" type="checkbox" role="switch"></span>个人静默</label>
@@ -286,18 +297,26 @@ function icon(id,size=16){
   return s;
 }
 $('bind').prepend(icon('plus'));
-const primaryTags=['classmate','family','partner','merchant','stranger'];
+const relationIds=new Set(['classmate','family','partner','merchant','stranger']);
 const mobile=matchMedia('(max-width:855px)');
 let catalogue, accounts=[], bound=[], unbound=[], current=null, mode='bound';
 let busy=false, dirty=false, initial='', toastTimer, leave;
 const tag=id=>catalogue.tags.find(t=>t.tag_id===id);
-const triageExcluded=tags=>tags.some(id=>tag(id)?.excludes_triage);
-const intakeMode=form=>triageExcluded(form.tags)?'excluded':tag(form.primary_tag)?.primary_mode || 'notify_only';
+const conflicts=tags=>tags.includes('stranger') && tags.some(id=>id!=='stranger' && id!=='silent');
+const validTags=tags=>tags.some(id=>relationIds.has(id)) && !conflicts(tags);
+function intakeMode(tags){
+  if(!validTags(tags)) return null;
+  if(tags.some(id=>tag(id)?.excludes_triage || tag(id)?.relation_mode==='excluded')) return 'excluded';
+  return tags.some(id=>tag(id)?.relation_mode==='planning')?'planning':'notify_only';
+}
 const isMuted=tags=>tags.some(id=>Boolean(tag(id)?.muted));
 const muted=p=>p.muted || isMuted(p.tags);
 const accountName=id=>'账号 '+String(accounts.indexOf(id)+1).padStart(2,'0');
 const accountLabels=p=>[...new Set(p.identities.map(c=>accountName(c.account_id)))].join('、');
-const avatar=p=>span('avatar '+(p.primary_tag || ''),Array.from(p.alias)[0] || '微');
+function avatar(p){
+  const identities=p.tags.filter(id=>relationIds.has(id));
+  return span('avatar '+(identities.length===1?identities[0]:''),Array.from(p.alias)[0] || '微');
+}
 const identityLabel=c=>accountName(c.account_id)+' · 身份 '+String(c.number).padStart(2,'0');
 const searchName=t=>String(t || '').trim().toLowerCase();
 function friendlyName(c){
@@ -364,7 +383,8 @@ function drawList(preferred){
     const identity=p.identities.length===1 ? identityLabel(p.identities[0]) : accountLabels(p);
     const description=[identity,...p.tags.map(id=>tag(id)?.name)].filter(Boolean).join(' · ');
     const heading=span('row',node('strong','trim',p.alias || '未命名私聊'));
-    if(p.intake_mode==='excluded') heading.append(span('badge warn','不分析'));
+    if(p.person_id && !validTags(p.tags)) heading.append(span('badge warn','待核对'));
+    else if(p.intake_mode==='excluded') heading.append(span('badge warn','不分析'));
     else if(p.intake_mode==='notify_only') heading.append(span('badge',muted(p)?'仅分析':'按需通知'));
     else if(muted(p)) heading.append(span('badge warn','静默'));
     const btn=node('button','entry',avatar(p),span('grow',heading,note(description || '暂无可核对身份')),icon('next'));
@@ -416,15 +436,27 @@ function identityDetails(){
   area.append(note('编号只用于区分当前名单，绑定时按账号和发送者的完整标识核对。'));
 }
 $('identity').ontoggle=identityDetails;
-function chip(t,primary,checked){
+function chip(t,checked){
   const control=node('input');
-  control.type=primary?'radio':'checkbox';
-  control.name=primary?'primary_tag':'tags';
-  control.required=primary;
+  control.type='checkbox';
+  control.name='tags';
   control.value=t.tag_id;
   control.checked=checked;
-  return node('label','chip',control,icon(primary?t.tag_id:checked?'check':'plus'),t.name);
+  return node('label','chip',control,icon(checked?'check':relationIds.has(t.tag_id)?t.tag_id:'plus'),t.name);
 }
+const tagControls=()=>$('fields').querySelectorAll('input[name="tags"]');
+function resolveConflict(keep){
+  if(!current || busy || !conflicts(readForm().tags)) return;
+  for(const control of tagControls()){
+    if(control.value==='stranger') control.checked=keep;
+    else if(keep && control.value!=='silent') control.checked=false;
+  }
+  message('','formError');
+  preview();
+  $('intake').scrollIntoView({block:'nearest'});
+}
+$('keepStranger').onclick=()=>resolveConflict(true);
+$('removeStranger').onclick=()=>resolveConflict(false);
 function edit(p){
   current=p; dirty=false;
   $('identity').open=false;
@@ -446,8 +478,10 @@ function edit(p){
   $('alias').value=Array.from(p.alias).slice(0,60).join('');
   $('wait').value=p.wait_minutes ?? '';
   $('muted').checked=Boolean(p.muted);
-  $('primary').replaceChildren(...catalogue.tags.filter(t=>primaryTags.includes(t.tag_id)).map(t=>chip(t,true,t.tag_id===p.primary_tag)));
-  $('extra').replaceChildren(...catalogue.tags.map(t=>chip(t,false,t.tag_id!==p.primary_tag && p.tags.includes(t.tag_id))));
+  for(const group of ['relations','features']){
+    const options=catalogue.tags.filter(t=>relationIds.has(t.tag_id)===(group==='relations'));
+    $(group).replaceChildren(...options.map(t=>chip(t,p.tags.includes(t.tag_id))));
+  }
   const rules=$('rules');
   rules.replaceChildren(rules.firstElementChild);
   for(const event of catalogue.events){
@@ -463,13 +497,11 @@ function edit(p){
   preview();
 }
 function readForm(){
-  const primary=$('primary').querySelector(':checked')?.value || '';
-  const tags=[...$('extra').querySelectorAll(':checked')].map(c=>c.value).filter(id=>id!==primary);
-  if(primary) tags.unshift(primary);
+  const tags=[...new Set([...tagControls()].filter(c=>c.checked).map(c=>c.value))];
   const overrides=[...$('rules').querySelectorAll('select')];
   const eventIds=value=>overrides.filter(o=>o.value===value).map(o=>o.name);
   return {
-    alias:$('alias').value,primary_tag:primary,tags,muted:$('muted').checked,
+    alias:$('alias').value,tags,muted:$('muted').checked,
     wait_minutes:$('wait').value===''?null:Number($('wait').value),
     include:eventIds('on'),exclude:eventIds('off')
   };
@@ -484,10 +516,10 @@ function duration(ms){
 function resolveRule(event,form){
   const sources=event.tag_ids.filter(id=>form.tags.includes(id));
   const enabled=form.include.includes(event.event_id) || (sources.length>0 && !form.exclude.includes(event.event_id));
-  const override=form.wait_minutes!==null;
-  const inherited=event.tag_wait_ms[form.primary_tag];
-  const ms=override ? form.wait_minutes*60000 : inherited ?? event.default_wait_ms;
-  const source=override ? '个人宽限' : inherited!=null ? '主关系' : '事件默认';
+  const custom=form.include.includes(event.event_id)?current.event_wait_ms?.[event.event_id]:null;
+  const waits=sources.map(id=>event.tag_wait_ms[id]).filter(Number.isFinite);
+  const ms=custom ?? (form.wait_minutes!==null?form.wait_minutes*60000:waits.length?Math.min(...waits):event.default_wait_ms);
+  const source=custom!=null?'事件个人设置':form.wait_minutes!==null?'个人宽限':waits.length?'标签最短宽限':'事件默认';
   return {enabled,sources,ms,source};
 }
 function preview(){
@@ -495,20 +527,22 @@ function preview(){
   const form=readForm();
   const invalid=!$('wait').validity.valid;
   dirty=JSON.stringify(form)!==initial || invalid;
-  for(const control of $('extra').querySelectorAll('input')){
-    control.parentElement.hidden=control.value===form.primary_tag;
-    control.parentElement.querySelector('svg').replaceWith(icon(control.checked?'check':'plus'));
+  for(const control of tagControls()){
+    control.parentElement.querySelector('svg').replaceWith(icon(control.checked?'check':relationIds.has(control.value)?control.value:'plus'));
   }
   const silent=muted(form);
-  const intake=intakeMode(form), excluded=intake==='excluded', planning=intake==='planning';
-  const policy=excluded?'不分析、不上报':planning?'按订阅自动跟进':silent?'仅分析':'按需通知';
+  const conflict=conflicts(form.tags);
+  $('conflict').hidden=!conflict;
+  const intake=intakeMode(form.tags), excluded=intake==='excluded', planning=intake==='planning';
+  const policy=!intake?conflict?'标签冲突':'待选关系':excluded?'不分析、不上报':planning?'按订阅自动跟进':silent?'仅分析':'按需通知';
   $('intake').replaceChildren(span('badge '+(planning?'on':excluded?'warn':''),policy),note(
-    excluded?'商家或陌生人标签优先于其他设置，不自动跟进，仍可手动补记。':
-    planning?'仅主关系为家人或伴侣时，可自动建立待回复、待办或本地计划。':
-    '同学或未设主关系时不自动跟进。附加家人、伴侣标签或开启个人订阅也不会自动建立事项。'
+    !intake?'选择有效的关系组合后可预览生效范围。':
+    excluded?'含商家或陌生人标签时，不自动跟进，仍可手动补记。':
+    planning?'含家人或伴侣标签，可按合并后的订阅自动建立待回复、待办和本地计划。':
+    '仅选同学时不自动跟进。个人订阅不会扩大自动跟进范围。'
   ));
   const muteTag=isMuted(form.tags);
-  $('muteNote').textContent=excluded?'静默不会改变排除范围。':muteTag?'静默标签生效，保留本地分析，不上报。':
+  $('muteNote').textContent=!intake?'静默时暂停上报与模拟提醒。':excluded?'静默不会改变排除范围。':muteTag?'静默标签生效，保留本地分析，不上报。':
     silent?'继续本地分析，暂停上报与模拟提醒。':'重要来信可按需上报给本人。';
   const rows=$('rules').children;
   let count=0;
@@ -519,7 +553,8 @@ function preview(){
     row.querySelector('.source').textContent=rule.sources.map(id=>tag(id).name).join('、') || '无';
     const result=row.querySelector('.result');
     if(rule.enabled) count++;
-    if(!planning) result.replaceChildren(note('不自动跟进'));
+    if(!intake) result.replaceChildren(note('待选择'));
+    else if(!planning) result.replaceChildren(note('不自动跟进'));
     else if(rule.enabled){
       result.replaceChildren(node('strong','enabled',invalid?'请检查宽限':duration(rule.ms)),note(rule.source));
     }else result.replaceChildren(note(select.value==='off'?'个人关闭':'未订阅'));
@@ -527,12 +562,12 @@ function preview(){
   $('state').textContent=!current.person_id?'待绑定':dirty?'修改未保存':!planning?policy:silent?'已静默':count?'已跟进':'未订阅';
   $('state').className='badge '+(dirty || silent || excluded?'warn':current.person_id && planning && count?'on':'');
   $('summary').className='badge '+(planning?'on':'');
-  $('summary').textContent=(dirty || !current.person_id?'预览 · ':'')+count+' 项'+(planning?'订阅':'配置 · 不生效');
-  $('ruleNote').textContent=planning?'个人例外优先。确认安排可直接生成本地计划，不会写入外部日历。':
-    '订阅设置可以保留。仅主关系为家人或伴侣且无商家、陌生人标签时，才会用于自动建立事项。';
-  $('hint').textContent=!form.primary_tag?'选择一项主关系后可保存。':dirty?'保存后生效，历史消息不回放。':'当前规则已保存';
+  $('summary').textContent=!intake?policy:(dirty || !current.person_id?'预览 · ':'')+count+' 项'+(planning?'订阅':'配置 · 不生效');
+  $('ruleNote').textContent=planning?'同一事件合并一次，宽限取命中标签中已设置的最短时间。个人事件设置和个人宽限优先。':
+    '设置会保留。含家人或伴侣标签且未被排除时，才会按订阅自动建立事项。';
+  $('hint').textContent=conflict?'请先解决陌生人标签冲突。':!intake?'至少选择一种关系后可保存。':dirty?'保存后生效，历史消息不回放。':'当前规则已保存';
   $('reset').disabled=!dirty || busy;
-  $('save').disabled=!dirty || busy || !form.primary_tag;
+  $('save').disabled=!dirty || busy || !intake || invalid;
 }
 function message(text,id='status'){
   $(id).hidden=!text;
@@ -571,7 +606,7 @@ function lock(value){
   $('refresh').disabled=value;
   $('bind').disabled=value || !catalogue;
   $('reset').disabled=value || !dirty;
-  $('save').disabled=value || !dirty || !$('primary').querySelector(':checked');
+  $('save').disabled=value || !dirty || !validTags(readForm().tags) || !$('wait').validity.valid;
 }
 async function request(payload){
   const opts={mode:'same-origin',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)};
@@ -622,6 +657,7 @@ $('form').oninput=()=>{message('','formError');preview();};
 $('form').onsubmit=event=>{
   event.preventDefault();
   if(!current || busy || !dirty || event.submitter!==$('save')) return;
+  if(!validTags(readForm().tags)){preview();return;}
   if(!$('alias').value.trim()){
     message('请填写联系人别名。','formError');
     $('alias').focus();

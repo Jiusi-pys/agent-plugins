@@ -111,13 +111,16 @@ class TestAnalyze(unittest.TestCase):
         for payload in (
             {k: v for k, v in BASE.items() if k != "intake_mode"},
             {**BASE, "tags": []},
-            {**BASE, "tags": ["同学", "家人"]},
-            {**BASE, "tags": ["普通朋友", "伴侣"]},
+            {**BASE, "tags": ["同学"]},
+            {**BASE, "tags": ["同学", "课程小组", "共同安排"]},
             {**BASE, "tags": ["家人", "商家"]},
+            {**BASE, "tags": ["商家", "家人", "同学"]},
             {**BASE, "tags": ["伴侣", " 陌生人 "]},
+            {**BASE, "tags": ["陌生人", "伴侣"]},
             {**NOTIFY, "tags": ["商家"]},
+            {**NOTIFY, "tags": ["陌生人", "静默"]},
             {**NOTIFY, "tags": ["同学", "陌生人"]},
-            {**NOTIFY, "tags": ["家人"]},
+            {**NOTIFY, "tags": ["家人"], "options": [PLAN]},
             {**NOTIFY, "options": [PLAN]},
             {**NOTIFY, "options": [REPLY]},
             {**NOTIFY, "intake_mode": "other"},
@@ -125,6 +128,27 @@ class TestAnalyze(unittest.TestCase):
             with self.subTest(payload=payload):
                 self.assertEqual(adapter.decide(encoded(payload), factory), (EMPTY, 2))
         factory.assert_not_called()
+
+    def test_tag_order_cannot_change_permissions_or_prompt(self):
+        choice = {"routes": [PLAN], "report": "none"}
+        for relation in ("家人", "伴侣"):
+            prompts = []
+            for tags in (["同学", relation], [relation, "同学"], [relation, "同学", relation]):
+                client, _ = client_for(choice)
+                payload = {**BASE, "tags": tags, "options": [PLAN]}
+                self.assertEqual(evaluate(payload, client), (choice, 0))
+                prompts.append(client.responses.create.call_args.kwargs["input"])
+            self.assertEqual(prompts[0], prompts[1])
+            self.assertEqual(prompts[1], prompts[2])
+
+    def test_notify_only_ceiling_survives_new_planning_tags(self):
+        for tags in (["家人"], ["伴侣", "同学"], ["同学", "家人"]):
+            payload = {**NOTIFY, "tags": tags}
+            decision = {"routes": [], "report": "notice"}
+            client, _ = client_for(decision)
+            self.assertEqual(evaluate(payload, client), (decision, 0))
+            client, _ = client_for({"routes": [PLAN], "report": "notice"})
+            self.assertEqual(evaluate(payload, client), (EMPTY, 4))
 
     def test_notify_only_cannot_create_tasks_or_replies(self):
         for route in (PLAN, REPLY, MATERIAL):

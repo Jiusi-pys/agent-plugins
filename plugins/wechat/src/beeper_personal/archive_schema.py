@@ -88,10 +88,10 @@ CREATE TABLE tags(
 );
 CREATE TABLE person_tags(
   person_id TEXT NOT NULL REFERENCES people, tag_id TEXT NOT NULL REFERENCES tags,
+  -- 兼容 V2 三列写入，触发器将此保留列限制为 0。
   is_primary INTEGER NOT NULL DEFAULT 0 CHECK(is_primary IN (0,1)),
   PRIMARY KEY(person_id,tag_id)
 );
-CREATE UNIQUE INDEX one_primary_tag ON person_tags(person_id) WHERE is_primary=1;
 CREATE INDEX tag_members ON person_tags(tag_id,person_id);
 CREATE TABLE event_defs(
   event_id TEXT PRIMARY KEY NOT NULL, matcher TEXT NOT NULL,
@@ -115,12 +115,33 @@ CREATE TABLE person_subscriptions(
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),
   wait_ms INTEGER CHECK(wait_ms>=0), PRIMARY KEY(person_id,event_id)
 );
+"""
 
--- 所有标签合并订阅。个人可增订或禁用。延迟取个人 > 主关系标签 > 事件默认。
+
+def _tag_guard(operation):
+    # A replacement of the only tag must not conflict with the row being replaced.
+    skip_old = "AND rowid<>OLD.rowid" if operation == "UPDATE" else ""
+    return f"""
+CREATE TRIGGER guard_person_tag_{operation.lower()} BEFORE {operation} ON person_tags BEGIN
+  SELECT RAISE(ABORT,'is_primary must be zero') WHERE NEW.is_primary IS NOT 0;
+  SELECT RAISE(ABORT,'stranger conflicts with other relationships')
+  WHERE NEW.tag_id<>'silent' AND EXISTS (
+    SELECT 1 FROM person_tags
+    WHERE person_id=NEW.person_id AND tag_id<>'silent' {skip_old}
+      AND (tag_id='stranger')<>(NEW.tag_id='stranger')
+  );
+END;
+"""
+
+
+TAG_GUARDS = _tag_guard("INSERT") + _tag_guard("UPDATE")
+
+RESOLVED_SUBSCRIPTIONS = """
+-- 标签平级合并。个人可增订或禁用。等待依次取个人事件、个人通用、标签最短明确值、事件默认。
 -- 本人设置的联系人静默或任一标签静默优先。外部提醒前重查此视图和当时的勿扰时段。
 CREATE VIEW resolved_subscriptions AS
 WITH by_tag AS (
-  SELECT pt.person_id,s.event_id,max(CASE WHEN pt.is_primary THEN s.wait_ms END) AS wait_ms
+  SELECT pt.person_id,s.event_id,min(s.wait_ms) AS wait_ms
   FROM person_tags pt JOIN tag_subscriptions s USING(tag_id) GROUP BY pt.person_id,s.event_id
 ), candidates AS (
   SELECT person_id,event_id FROM by_tag UNION SELECT person_id,event_id FROM person_subscriptions
@@ -133,6 +154,10 @@ SELECT c.person_id,c.event_id,coalesce(ps.wait_ms,p.wait_ms,b.wait_ms,e.default_
 FROM candidates c JOIN people p USING(person_id) JOIN event_defs e USING(event_id)
 LEFT JOIN person_subscriptions ps USING(person_id,event_id) LEFT JOIN by_tag b USING(person_id,event_id)
 WHERE coalesce(ps.enabled,1)=1;
+"""
+
+EXTENSIONS += TAG_GUARDS + RESOLVED_SUBSCRIPTIONS
+EXTENSIONS += """
 -- 静默仅阻止提醒，本地跟进与本人出站结案仍可继续。
 CREATE VIEW effective_subscriptions AS
 SELECT person_id,event_id,wait_ms FROM resolved_subscriptions WHERE muted=0;

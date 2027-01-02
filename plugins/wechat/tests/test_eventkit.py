@@ -70,7 +70,7 @@ def test_preview_contains_only_current_eligible_counts(tmp_path):
           INSERT INTO accounts(account_id,network) VALUES('a','WeChat');
           INSERT INTO chats(account_id,id,kind) VALUES('a','d','single');
           INSERT INTO people(person_id,alias) VALUES('p','PRIVATE');
-          INSERT INTO person_tags VALUES('p','family',1);
+          INSERT INTO person_tags VALUES('p','family',0);
           INSERT INTO followups(account_id,chat_id,person_id,origin_key,event_id,kind,opened_ms)
              VALUES('a','d','p','test','reply_needed','reply',1);
           INSERT INTO reminder_links(followup_id,sync_key,synced_revision,updated_ms)

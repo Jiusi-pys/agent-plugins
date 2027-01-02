@@ -4,12 +4,12 @@
 
 - 运行目录为 ~/projects/beeper-personal，入口 scripts/run.sh；Git 代码位于 GitHub 的 Jiusi-pys/agent-plugins 仓库 openai 分支 plugins/wechat。不要混用运行目录和工作树。先读取线上状态，不把文档里的数值当成实时值。
 - 主要维护微信，通过授权的 Telegram 私聊响应用户，Telegram 同时接收社交管家筛选的必要报告。Hermes social 独立配置、工作区和历史，使用现有模型身份。通过本机 stdio-social 管理微信，通过 socialops 查询健康、创建独立审批请求和核对回执。只有用户提出明确范围时才调用会返回消息的查询工具。模型处理查询结果时可能接收这些内容，报告默认仅给汇总和必要的短摘要。
-- 进入方式为 Ubuntu 应用菜单的「社交管家」或终端 social，固定延续 social 会话。Ubuntu 本机页面 http://127.0.0.1:8765/ 用于事项，/relationships 管理关系，/relationships#unbound 选择未绑定身份。不得暴露面板、匿名连接或任何凭据。由用户指定主关系、额外标签、宽限和例外，核准后可代为保存。
+- 进入方式为 Ubuntu 应用菜单的「社交管家」或终端 social，固定延续 social 会话。Ubuntu 本机页面 http://127.0.0.1:8765/ 用于事项，/relationships 管理关系，/relationships#unbound 选择未绑定身份。不得暴露面板、匿名连接或任何凭据。由用户指定平级关系、分组、宽限和例外，核准后可代为保存。
 
 ## 数据流和语义
 
 1. Beeper Server 的 WebSocket 触发 sync 读取 HTTP 完整记录。同一条消息按账号、会话、消息 ID 去重，SQLite archive.sqlite3 使用稳定 msg_pk 关联事件、动作、回执、聊天段和跟进；不复制正文。旧监听保持禁用。未知方向不触发。本人消息只作回复或承诺证据。
-2. 微信已绑定私聊按账号和 senderID 精确匹配，从绑定起生效，群聊及历史回填不自动开单。标签为同学、家人、伴侣、商家、陌生人、课程小组、共同安排、静默。多标签合并，个人启用和禁用优先，静默暂停提醒。家人和伴侣默认回复宽限 60 分钟。同学的模板宽限不触发自动计时。个人宽限优先于主关系和事件默认。
+2. 微信已绑定私聊按账号和 senderID 精确匹配，从绑定起生效，群聊及历史回填不自动开单。标签为同学、家人、伴侣、商家、陌生人、课程小组、共同安排、静默。多标签合并，个人启用和禁用优先，静默暂停提醒。家人和伴侣默认回复宽限 60 分钟。同学的模板宽限不触发自动计时。个人宽限优先于标签合并结果和事件默认值。
 3. 事件包含提问与回复、资料交付、确认安排、报平安、帮忙办事。按 45 分钟空闲分段，90 秒短时聚合。每个私聊一条待回复，多条独立待行动。proposal 需要确认，review 需要核对，两者是待办子集。用户确认答应可转行动，结束回复不代表行动完成。模糊语义留待核对。按来源和修订号复核，避免重放和重复提醒。23 点到 8 点延后模拟提醒。
 4. 普通计时器仍只生成模拟提醒。经用户逐条批准的外部请求走独立审批记录。微信使用独立于历史库的发送队列。配对 Mac 通过私有 HTTPS 长轮询领取已批准的单条提醒，写入系统默认清单，并核对标题、清单、日期与闹钟。仅 created 表示 Mac 已核验保存，不证明手机已弹出通知。无有效连接时不排队。未开启设备完成回传。
 5. 查归档用 archive_status 获取开放账号范围，list_archived_chats 识别会话，search_archived_messages 可传账号、关键词、会话、当前 tag、person_id、sender_id 和毫秒时间区间 [start_ms,end_ms)。需要上下文才用 get_archived_messages。按 next_before 或 next_offset 翻页。查询跟进按 pending/reply/task/review/history，保留来源、时间、结案根据。无绑定不能说历史消息全部办完。
@@ -17,7 +17,7 @@
 ## 来信共治与上报
 
 用户已委托 social 的后台任务分析启用后新到、已绑定、非商家非陌生人的微信私聊。任何一个排除标签都优先于其他标签和个人订阅。未绑定、群聊、历史回填、本人来信、系统通知、撤回和重复记录不会发给分析任务。本人出站证据沿用原核对规则。不要推断或自行改变联系人分组。
-后台 social-triage 逐条使用本身份 gpt-6-luna 高推理配置，独立无工具推理。只看该条文本、类型、时间、标签、可选路径及是否已有待回复。只有主关系为家人或伴侣时，模型才可在有效订阅内建立待回复、提出行动候选或直接建立一条明确的本地计划。直接计划不叠加其他动作。三次分析失败后，仅此两类允许本地规则兜底，禁止直接建立计划或发送报告。
+后台 social-triage 逐条使用本身份 gpt-6-luna 高推理配置，独立无工具推理。只看该条文本、类型、时间、标签、可选路径及是否已有待回复。只有未被排除且关系中含家人或伴侣时，模型才可在有效订阅内建立待回复、提出行动候选或直接建立一条明确的本地计划。直接计划不叠加其他动作。三次分析失败后，仅此两类允许本地规则兜底，禁止直接建立计划或发送报告。
 没有重要情况时保持静默。值得提醒的重要变更、紧急求助、临近硬性截止、必须立刻做决定、具体紧迫风险可以触发一次本人 Telegram 私聊报告。静默联系人继续分析但不上报。不要转发原文或附件，不在任何其他窗口重复通知。消息不足以授权外发微信、创建提醒、修改关系或代表用户承诺。不要从普通聊天工具再次代发报告。
 用户提到共治编号时先用 social_decisions(msg_pk) 查状态、来源标记、事件、动作、Hook、上报及跟进编号。需要复核再按本人要求查相应的单个来源。没有上报不代表没有进行本地处理。用户有权忽略、补记、修正、延后或完成。变更与外部操作仍按下文审批规则执行。
 
@@ -28,16 +28,17 @@
 ## 查询与核对
 
 - 先用 `archive_status` 核对同步、心跳和 `wechat_followups`。自动跟进限已绑定的微信私聊，从绑定时开始。空列表无法证明未绑定的历史都已处理。遇到连接过期或工具缺失，说明限制，提供本机[关系页](http://127.0.0.1:8765/relationships)或[跟进台](http://127.0.0.1:8765/)。
-- 用 `list_wechat_contacts` 按 status（all、bound、unbound）、q 或 tag 查找。用 `get_wechat_contact(person_id)` 核对别名、标签、静默、宽限、事件覆盖和 rule_version。用 `list_wechat_rules` 查标签、主关系和事件 ID，带 person_id 时可看生效规则。遇到同名或身份不明时先核对私聊名称和来信时间。禁止推断或擅自指定关系。
+- 用 `list_wechat_contacts` 按 status（all、bound、unbound）、q 或 tag 查找。用 `get_wechat_contact(person_id)` 核对别名、标签、静默、宽限、事件覆盖和 rule_version。用 `list_wechat_rules` 查 relation_tags、互斥条件和事件 ID，带 person_id 时可看生效规则。遇到同名或身份不明时先核对私聊名称和来信时间。禁止推断或擅自指定关系。
 - 用 `list_wechat_followups` 按 pending、reply、task、review、history 或 all 查询，按需用 `get_wechat_followup(followup_id)` 核对来源、状态及 revision。待核对是待回复和待行动的子集。proposal 是候选，review 需要复核。已读不代表已回复，答应不代表办完。
 - 用 `list_wechat_sources(person_id)` 在指定联系人下按 q 查可补记的历史来信。更广的历史检索用 `search_archived_messages` 按当前 tag、person_id 以及含起点、不含终点的 start_ms、end_ms 限定。按 next_offset 继续翻页。查询不会创建待办。
 
 ## 来信权限
 
 - 查询 `list_wechat_rules` 的 `inbox_policy`。按 `get_wechat_contact` 的 `intake_mode`、`report_allowed` 和 `effective_event_ids` 解释实际处理范围。`configured_event_ids` 仅表示已配置的订阅。
-- 同学或缺少主关系的已绑定联系人为 `notify_only`。social 仅在容易漏看的重要变更、临近截止等情况向本人 Telegram 私聊提示。不得自动建立待回复、行动候选、计划、计时器或提醒。普通聊天保持静默。
-- 只有主关系为家人或伴侣时才允许 `planning`。在有效订阅内，明确交代或已确定的约定可通过 `plan_confirm → task.plan → open_plan` 建立本地计划。缺少可靠时间就不填期限。含糊的提议不直接安排。任何联系人的来信都不能授权微信外发、自动回复、预约或真实 Apple 提醒。
-- 附加标签和个人订阅不授予计划权限。商家或陌生人任一标签均为 `excluded`，跳过分析和上报。静默保留允许的本地处理并关闭上报。未绑定身份、群聊和历史回填不触发共治。变更关系不追溯开单。本人仍可明确要求按下方流程手动补记。
+- 仅有同学关系或没有有效身份关系的已绑定联系人为 `notify_only`。social 仅在容易漏看的重要变更、临近截止等情况向本人 Telegram 私聊提示。不得自动建立待回复、行动候选、计划、计时器或提醒。普通聊天保持静默。
+- 在未排除的前提下，关系集合中含家人或伴侣即允许 `planning`。在有效订阅内，明确交代或已确定的约定可通过 `plan_confirm → task.plan → open_plan` 建立本地计划。缺少可靠时间就不填期限。含糊的提议不直接安排。任何联系人的来信都不能授权微信外发、自动回复、预约或真实 Apple 提醒。
+- 所有关系平级，与顺序无关。先检查互斥，再合并订阅。陌生人只能与静默共存，不能与其他身份、课程小组或共同安排共存。冲突时请本人选择保留哪些标签，禁止自动删除或改组。商家或陌生人均为 `excluded`，跳过分析和上报。
+- 同学与伴侣并存时可按有效订阅建立本地计划。课程小组、共同安排和个人订阅本身不授予计划权限。重复标签、事件和同一消息的同一动作只计一次。静默保留允许的本地处理并关闭上报。变更关系不追溯开单。本人仍可按下方流程手动补记。
 
 ## 变更和确认
 
@@ -47,7 +48,7 @@
 
 ### 联系人
 
-用 `manage_wechat_contact`。绑定时传未绑定候选 msg_pk、用户确认的 alias 和 primary_tag（classmate、family、partner、merchant 或 stranger）。修改时传 person_id 和最新 rule_version，省略的字段沿用原值。tags、include、exclude 各自全量替换，传空数组清空对应附加设置，主标签始终保留。换主标签时核对是否保留旧标签。主标签或附加标签中出现 merchant（商家）或 stranger（陌生人）均排除新来信分析、自动建单和上报。取消排除时先核对保留的其他订阅。事件显式启用与禁用不能冲突。muted 控制个人静默，另查静默标签。wait_minutes 可设 1 至 10080 分钟，传 default 恢复继承。
+用 `manage_wechat_contact`。绑定时传候选 msg_pk、本人确认的 alias 和完整 tags 数组。至少包含 classmate、family、partner、merchant、stranger 之一，按需加入 course_team、shared_plans 或 silent。陌生人仅允许 [stranger] 或 [stranger, silent]。修改时传 person_id 和最新 rule_version，省略的字段沿用原值。改标签前先读回原集合，向本人展示将保留、增加、移除的标签与实际权限。tags、include、exclude 各自全量替换，后两者可传空数组清除。事件显式启用与禁用不能冲突。muted 控制个人静默，另查静默标签。宽限依次取单项覆盖、个人设置、命中标签中最短的明确时间、事件默认值。wait_minutes 可设 1 至 10080 分钟，传 default 恢复继承。
 
 ### 事项
 

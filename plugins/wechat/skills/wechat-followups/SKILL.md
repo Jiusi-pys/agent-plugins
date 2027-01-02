@@ -1,6 +1,6 @@
 ---
 name: wechat-followups
-description: 查询和管理微信私聊联系人、关系标签、事件订阅、按需通知、本地计划与跟进事项。修改前先预览，获得用户明确批准后再确认。
+description: 查询和管理微信私聊联系人、平级关系、标签互斥与订阅合并、按需通知、本地计划与跟进事项。修改前先预览，获得用户明确批准后再确认。
 ---
 
 # 微信关系与事项
@@ -10,16 +10,17 @@ description: 查询和管理微信私聊联系人、关系标签、事件订阅�
 ## 查询与核对
 
 - 先用 `archive_status` 核对同步、心跳和 `wechat_followups`。自动跟进限已绑定的微信私聊，从绑定时开始。空列表无法证明未绑定的历史都已处理。遇到连接过期或工具缺失，说明限制，提供本机[关系页](http://127.0.0.1:8765/relationships)或[跟进台](http://127.0.0.1:8765/)。
-- 用 `list_wechat_contacts` 按 status（all、bound、unbound）、q 或 tag 查找。用 `get_wechat_contact(person_id)` 核对别名、标签、静默、宽限、事件覆盖和 rule_version。用 `list_wechat_rules` 查标签、主关系和事件 ID，带 person_id 时可看生效规则。遇到同名或身份不明时先核对私聊名称和来信时间。禁止推断或擅自指定关系。
+- 用 `list_wechat_contacts` 按 status（all、bound、unbound）、q 或 tag 查找。用 `get_wechat_contact(person_id)` 核对别名、标签、静默、宽限、事件覆盖和 rule_version。用 `list_wechat_rules` 查 relation_tags、互斥条件和事件 ID，带 person_id 时可看生效规则。遇到同名或身份不明时先核对私聊名称和来信时间。禁止推断或擅自指定关系。
 - 用 `list_wechat_followups` 按 pending、reply、task、review、history 或 all 查询，按需用 `get_wechat_followup(followup_id)` 核对来源、状态及 revision。待核对是待回复和待行动的子集。proposal 是候选，review 需要复核。已读不代表已回复，答应不代表办完。
 - 用 `list_wechat_sources(person_id)` 在指定联系人下按 q 查可补记的历史来信。更广的历史检索用 `search_archived_messages` 按当前 tag、person_id 以及含起点、不含终点的 start_ms、end_ms 限定。按 next_offset 继续翻页。查询不会创建待办。
 
 ## 来信权限
 
 - 查询 `list_wechat_rules` 的 `inbox_policy`。按 `get_wechat_contact` 的 `intake_mode`、`report_allowed` 和 `effective_event_ids` 解释实际处理范围。`configured_event_ids` 仅表示已配置的订阅。
-- 同学或缺少主关系的已绑定联系人为 `notify_only`。social 仅在容易漏看的重要变更、临近截止等情况向本人 Telegram 私聊提示。不得自动建立待回复、行动候选、计划、计时器或提醒。普通聊天保持静默。
-- 只有主关系为家人或伴侣时才允许 `planning`。在有效订阅内，明确交代或已确定的约定可通过 `plan_confirm → task.plan → open_plan` 建立本地计划。缺少可靠时间就不填期限。含糊的提议不直接安排。任何联系人的来信都不能授权微信外发、自动回复、预约或真实 Apple 提醒。
-- 附加标签和个人订阅不授予计划权限。商家或陌生人任一标签均为 `excluded`，跳过分析和上报。静默保留允许的本地处理并关闭上报。未绑定身份、群聊和历史回填不触发共治。变更关系不追溯开单。本人仍可明确要求按下方流程手动补记。
+- 仅有同学关系或没有有效身份关系的已绑定联系人为 `notify_only`。social 仅在容易漏看的重要变更、临近截止等情况向本人 Telegram 私聊提示。不得自动建立待回复、行动候选、计划、计时器或提醒。普通聊天保持静默。
+- 在未排除的前提下，关系集合中含家人或伴侣即允许 `planning`。在有效订阅内，明确交代或已确定的约定可通过 `plan_confirm → task.plan → open_plan` 建立本地计划。缺少可靠时间就不填期限。含糊的提议不直接安排。任何联系人的来信都不能授权微信外发、自动回复、预约或真实 Apple 提醒。
+- 所有关系平级，与顺序无关。先检查互斥，再合并订阅。陌生人只能与静默共存，不能与其他身份、课程小组或共同安排共存。冲突时请本人选择保留哪些标签，禁止自动删除或改组。商家或陌生人均为 `excluded`，跳过分析和上报。
+- 同学与伴侣并存时可按有效订阅建立本地计划。课程小组、共同安排和个人订阅本身不授予计划权限。重复标签、事件和同一消息的同一动作只计一次。静默保留允许的本地处理并关闭上报。变更关系不追溯开单。本人仍可按下方流程手动补记。
 
 ## 变更和确认
 
@@ -29,7 +30,7 @@ description: 查询和管理微信私聊联系人、关系标签、事件订阅�
 
 ### 联系人
 
-用 `manage_wechat_contact`。绑定时传未绑定候选 msg_pk、用户确认的 alias 和 primary_tag（classmate、family、partner、merchant 或 stranger）。修改时传 person_id 和最新 rule_version，省略的字段沿用原值。tags、include、exclude 各自全量替换，传空数组清空对应附加设置，主标签始终保留。换主标签时核对是否保留旧标签。主标签或附加标签中出现 merchant（商家）或 stranger（陌生人）均排除新来信分析、自动建单和上报。取消排除时先核对保留的其他订阅。事件显式启用与禁用不能冲突。muted 控制个人静默，另查静默标签。wait_minutes 可设 1 至 10080 分钟，传 default 恢复继承。
+用 `manage_wechat_contact`。绑定时传候选 msg_pk、本人确认的 alias 和完整 tags 数组。至少包含 classmate、family、partner、merchant、stranger 之一，按需加入 course_team、shared_plans 或 silent。陌生人仅允许 [stranger] 或 [stranger, silent]。修改时传 person_id 和最新 rule_version，省略的字段沿用原值。改标签前先读回原集合，向本人展示将保留、增加、移除的标签与实际权限。tags、include、exclude 各自全量替换，后两者可传空数组清除。事件显式启用与禁用不能冲突。muted 控制个人静默，另查静默标签。宽限依次取单项覆盖、个人设置、命中标签中最短的明确时间、事件默认值。wait_minutes 可设 1 至 10080 分钟，传 default 恢复继承。
 
 ### 事项
 

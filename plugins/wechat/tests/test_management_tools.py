@@ -19,7 +19,7 @@ CONTACT = "manage_wechat_contact"
 FOLLOWUP = "manage_wechat_followup"
 READ = {"list_wechat_contacts", "get_wechat_contact", "list_wechat_rules", "list_wechat_sources"}
 WRITE = {CONTACT, FOLLOWUP}
-BIND = {"msg_pk": 9, "alias": "新朋友", "primary_tag": "classmate"}
+BIND = {"msg_pk": 9, "alias": "新朋友", "tags": ["classmate"]}
 MANUAL = {"op": "manual", "kind": "task", "msg_pk": 1, "person_id": "p"}
 
 
@@ -34,7 +34,7 @@ def archive(tmp_path):
               ('b','d','single',1), ('t','d','single',1);
           INSERT INTO people(person_id,alias) VALUES ('p','同名');
           INSERT INTO identities VALUES ('a','same','p',0);
-          INSERT INTO person_tags VALUES ('p','family',1),('p','course_team',0);
+          INSERT INTO person_tags VALUES ('p','family',0),('p','course_team',0);
           INSERT INTO person_subscriptions(person_id,event_id,enabled) VALUES ('p','plan_confirm',0);
           INSERT INTO messages(msg_pk,account_id,chat_id,id,ts,timestamp,is_sender,kind,text,
                                sender_id,sender_name,deleted) VALUES
@@ -126,9 +126,9 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
     assert call(client, "list_wechat_contacts", READER, offset=1)["next_offset"] is None
     call(client, "get_wechat_contact", READER, person_id="missing", fail=True)
     rules = call(client, "list_wechat_rules", READER)
-    assert set(rules["primary_tags"]) == {"classmate", "family", "partner", "merchant", "stranger"}
+    assert set(rules["relation_tags"]) == {"classmate", "family", "partner", "merchant", "stranger"}
     policy = rules["inbox_policy"]
-    assert policy["primary_tag_modes"] == {
+    assert policy["relation_modes"] == {
         "family": "planning",
         "partner": "planning",
         "classmate": "notify_only",
@@ -140,7 +140,10 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
         "merchant",
         "stranger",
     ]
-    assert not policy["secondary_tags_grant_planning"] and not policy["personal_includes_grant_planning"]
+    assert policy["relationship_model"] == "unordered_set"
+    assert policy["exclusive_tags"]["stranger"]["compatible_with"] == ["silent"]
+    assert policy["merge"]["tag_wait_ms"] == "min_non_null"
+    assert not policy["personal_includes_grant_planning"]
     assert policy["manual_followups_allowed"]
     assert not policy["muted"]["report_allowed"] and policy["muted"]["preserves_local_analysis"]
     assert not policy["modes"]["notify_only"]["auto_create"]
@@ -152,7 +155,7 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
     full = info(client)
     assert full["intake_mode"] == full["contact"]["intake_mode"] == "planning"
     assert full["report_allowed"] and full["configured_event_ids"] == full["effective_event_ids"]
-    assert full["contact"]["primary_tag"] == "family"
+    assert full["contact"]["relations"] == ["family"]
     assert set(full["contact"]["tags"]) == {"family", "course_team"}
     assert (
         full["subscriptions"]
@@ -166,18 +169,18 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
 
 
 @pytest.mark.parametrize(("tag", "name"), [("merchant", "商家"), ("stranger", "陌生人")])
-def test_group_exclusions_override_primary_and_individual_subscriptions(client, archive, tag, name):
+def test_group_exclusions_override_individual_subscriptions(client, archive, tag, name):
     catalog = call(client, "list_wechat_rules", READER)
     excluded = {t["tag_id"]: t["name"] for t in catalog["tags"] if t["excludes_triage"]}
     assert excluded == {"merchant": "商家", "stranger": "陌生人"}
     assert not any(excluded.keys() & set(event["tag_ids"]) for event in catalog["events"])
 
-    created = apply(client, CONTACT, {**BIND, "primary_tag": tag})["after"]
+    created = apply(client, CONTACT, {**BIND, "tags": [tag]})["after"]
     assert created["triage_excluded"] and created["contact"]["tags"] == [tag]
     assert created["intake_mode"] == "excluded" and not created["report_allowed"]
     assert not any(s["configured"] for s in created["subscriptions"])
     bound = call(client, "list_wechat_contacts", READER, tag=name)["contacts"]
-    assert len(bound) == 1 and bound[0]["triage_excluded"] and bound[0]["primary_tag"] == tag
+    assert len(bound) == 1 and bound[0]["triage_excluded"] and bound[0]["relations"] == [tag]
 
     old = info(client)["contact"]
     updated = apply(
@@ -186,12 +189,12 @@ def test_group_exclusions_override_primary_and_individual_subscriptions(client, 
         {
             "person_id": "p",
             "rule_version": old["rule_version"],
-            "tags": [*old["tags"], tag],
+            "tags": [*old["tags"], tag] if tag == "merchant" else [tag, "silent"],
             "include": ["reply_needed"],
         },
     )["after"]
     assert updated["triage_excluded"] and updated["effective_event_ids"] == []
-    assert updated["contact"]["primary_tag"] == "family"
+    assert tag in updated["contact"]["relations"]
     assert any(s["configured"] and s["override"] == "include" for s in updated["subscriptions"])
     assert not any(s["enabled"] for s in updated["subscriptions"])
     with board.connect(archive, write=True) as db:
@@ -220,16 +223,22 @@ def test_group_exclusions_override_primary_and_individual_subscriptions(client, 
     assert not still_excluded["configured_event_ids"] and still_excluded["triage_excluded"]
 
 
-@pytest.mark.parametrize("primary", ["classmate", None])
-def test_secondary_planning_tag_and_explicit_rules_cannot_elevate_intake(archive, client, primary):
-    with board.connect(archive, write=True) as db, db:
-        db.execute("UPDATE person_tags SET is_primary=0")
-        if primary:
-            db.execute("INSERT INTO person_tags VALUES('p',?,1)", (primary,))
-        db.execute("INSERT INTO person_tags VALUES('p','partner',0)")
-        db.execute("UPDATE person_subscriptions SET enabled=1")
+@pytest.mark.parametrize("extra", [[], ["course_team", "shared_plans"]])
+def test_groups_and_personal_exceptions_do_not_grant_planning(client, extra):
+    prior = info(client)["contact"]
+    apply(
+        client,
+        CONTACT,
+        {
+            "person_id": "p",
+            "rule_version": prior["rule_version"],
+            "tags": ["classmate", *extra],
+            "include": ["plan_confirm"],
+            "exclude": [],
+        },
+    )
     contact = info(client)
-    assert contact["contact"]["primary_tag"] == primary
+    assert contact["contact"]["relations"] == ["classmate"]
     assert contact["intake_mode"] == contact["contact"]["intake_mode"] == "notify_only"
     assert contact["report_allowed"] and not contact["triage_excluded"]
     assert "plan_confirm" in contact["configured_event_ids"] and not contact["effective_event_ids"]
@@ -256,7 +265,7 @@ def test_history_and_mutations_reject_ineligible_and_unrelated_records(client):
         if pk != 9:
             call(client, CONTACT, fail=True, **{**BIND, "msg_pk": pk})
     for extra in (
-        {"primary_tag": "course_team"},
+        {"tags": ["course_team"]},
         {"tags": ["bad"]},
         {"include": ["bad"]},
         {"include": ["check_in"], "exclude": ["check_in"]},
@@ -344,7 +353,7 @@ def test_rule_change_updates_wait_once_and_rejects_stale_previews(client, archiv
         {
             "person_id": "p",
             "rule_version": updated["contact"]["rule_version"],
-            "tags": [],
+            "tags": ["family"],
             "exclude": [],
             "include": ["material_request"],
             "muted": False,
@@ -451,7 +460,7 @@ def test_other_network_identity_stays_outside_wechat_management(client, archive)
     with board.connect(archive, write=True) as db, db:
         db.execute("INSERT INTO people(person_id,alias) VALUES ('foreign','其他平台联系人')")
         db.execute("INSERT INTO identities VALUES ('t','same','foreign',0)")
-        db.execute("INSERT INTO person_tags VALUES ('foreign','family',1)")
+        db.execute("INSERT INTO person_tags VALUES ('foreign','family',0)")
         version = next(
             person["rule_version"]
             for person in board.relationships(db)["people"]
@@ -490,3 +499,102 @@ def test_contact_edit_preserves_per_event_timer_and_detects_concurrent_changes(c
         client, CONTACT, {"person_id": "p", "rule_version": now["rule_version"], "alias": "同学"}
     )
     assert result["after"]["contact"]["event_wait_ms"] == {"plan_confirm": 900000}
+
+
+@pytest.mark.parametrize(
+    "other", ["family", "partner", "classmate", "merchant", "shared_plans", "course_team"]
+)
+def test_stranger_conflicts_are_atomic_in_both_orders(client, other):
+    saved = info(client)
+    for tags in (["stranger", other], [other, "stranger"]):
+        call(client, CONTACT, **{**BIND, "tags": tags}, fail=True)
+        call(
+            client,
+            CONTACT,
+            person_id="p",
+            rule_version=saved["contact"]["rule_version"],
+            tags=tags,
+            fail=True,
+        )
+        assert info(client) == saved
+
+
+@pytest.mark.parametrize("relation", ["family", "partner"])
+def test_equal_relations_commutative_idempotent_rule_and_shortest_grace(client, relation):
+    before = info(client)["contact"]
+    for tags in ([relation, "classmate", "classmate"], ["classmate", relation], [relation, "classmate"]):
+        after = apply(
+            client,
+            CONTACT,
+            {"person_id": "p", "rule_version": before["rule_version"], "tags": tags, "exclude": []},
+        )["after"]
+        assert after["contact"]["tags"] == ["classmate", relation]
+        assert after["intake_mode"] == "planning" and after["report_allowed"]
+        assert len(after["effective_event_ids"]) == len(set(after["effective_event_ids"]))
+        reply = next(e for e in after["subscriptions"] if e["event_id"] == "reply_needed")
+        assert reply["tag_ids"] == ["classmate", relation]
+        assert reply["wait_ms"] == 3600000 and reply["wait_source"] == "tag_minimum"
+        if before["tags"] == after["contact"]["tags"]:
+            assert before == after["contact"]
+        before = after["contact"]
+    assert (
+        apply(
+            client,
+            CONTACT,
+            {"person_id": "p", "rule_version": before["rule_version"], "tags": ["stranger", "silent"]},
+        )["after"]["intake_mode"]
+        == "excluded"
+    )
+
+
+def test_all_eight_tag_subsets_merge_without_order_or_duplicate_effects(archive):
+    """Exercise the actual writer and SQL projection for all 256 choices."""
+    from itertools import combinations
+
+    with board.connect(archive, write=True) as db:
+        tags = sorted(t[0] for t in db.execute("SELECT tag_id FROM tags"))
+        assert len(tags) == 8
+        relation_ids = {"classmate", "family", "partner", "merchant", "stranger"}
+        accepted = 0
+        for size in range(len(tags) + 1):
+            for subset in combinations(tags, size):
+                selected = set(subset)
+                previous = board.relationships(db)["people"][0]
+                request = {
+                    "op": "person",
+                    "person_id": "p",
+                    "alias": "同名",
+                    "tags": list(subset),
+                    "rule_version": previous["rule_version"],
+                }
+                if not selected & relation_ids or (
+                    "stranger" in selected and selected - {"stranger", "silent"}
+                ):
+                    with pytest.raises(ValueError):
+                        board.change(db, request)
+                    assert board.relationships(db)["people"][0] == previous
+                    continue
+                accepted += 1
+                board.change(db, request)
+                first = board.relationships(db)["people"][0]
+                assert first["tags"] == sorted(selected)
+                assert set(first["relations"]) == selected & relation_ids
+                if selected & {"stranger", "merchant"}:
+                    assert first["intake_mode"] == "excluded"
+                elif selected & {"family", "partner"}:
+                    assert first["intake_mode"] == "planning"
+                else:
+                    assert first["intake_mode"] == "notify_only"
+                board.change(
+                    db,
+                    {
+                        **request,
+                        "tags": list(reversed(subset)) * 2,
+                        "rule_version": first["rule_version"],
+                    },
+                )
+                assert board.relationships(db)["people"][0] == first
+                rows = db.execute("SELECT * FROM resolved_subscriptions WHERE person_id='p'").fetchall()
+                assert len(rows) == len({r["event_id"] for r in rows})
+                assert all(bool(r["muted"]) == ("silent" in selected) for r in rows)
+        assert accepted == 122

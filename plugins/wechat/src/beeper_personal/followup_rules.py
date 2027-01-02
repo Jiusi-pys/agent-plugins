@@ -15,20 +15,31 @@ TRIAGE_EXCLUSIONS = frozenset(TRIAGE_GROUPS)
 PLANNING_RELATIONS = frozenset({"family", "partner"})
 
 
-def intake_mode(db, person_id):
-    """Additional tags may restrict access, never grant automatic planning."""
-    if triage_excluded(db, person_id):
+RELATIONS = ("classmate", "family", "partner", *TRIAGE_GROUPS)
+STRANGER_COMPATIBLE = frozenset({"silent"})
+
+
+def validate_tags(tags):
+    if not tags.intersection(RELATIONS):
+        raise ValueError("请至少选择一种联系人关系")
+    if "stranger" in tags and tags - {"stranger"} - STRANGER_COMPATIBLE:
+        raise ValueError("陌生人只能与静默同时选择。请移除陌生人或清除其他关系及分组。")
+
+
+def resolve_intake(tags):
+    """Evaluate the complete tag set, independent of edit order or duplicates."""
+    if not TRIAGE_EXCLUSIONS.isdisjoint(tags):
         return "excluded"
-    primary = db.execute(
-        "SELECT tag_id FROM person_tags WHERE person_id=? AND is_primary=1", (person_id,)
-    ).fetchone()
-    return "planning" if primary and primary[0] in PLANNING_RELATIONS else "notify_only"
+    return "notify_only" if PLANNING_RELATIONS.isdisjoint(tags) else "planning"
+
+
+def intake_mode(db, person_id):
+    tags = {r[0] for r in db.execute("SELECT tag_id FROM person_tags WHERE person_id=?", (person_id,))}
+    return resolve_intake(tags)
 
 
 def triage_excluded(db, person_id):
-    """Either a primary or an additional exclusion tag overrides all automatic intake rules."""
-    tags = db.execute("SELECT tag_id FROM person_tags WHERE person_id=?", (person_id,))
-    return any(tag in TRIAGE_EXCLUSIONS for (tag,) in tags)
+    return intake_mode(db, person_id) == "excluded"
 
 
 _QUESTION = re.compile(

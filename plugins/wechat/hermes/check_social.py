@@ -54,10 +54,12 @@ async def check():
         }
         policy = rules["inbox_policy"]
         if (
-            policy["primary_tag_modes"] != modes
+            policy["relation_modes"] != modes
+            or policy["relationship_model"] != "unordered_set"
+            or policy["exclusive_tags"]["stranger"]["compatible_with"] != ["silent"]
+            or policy["merge"]["tag_wait_ms"] != "min_non_null"
             or policy["default_mode"] != "notify_only"
             or set(policy["exclusion_tags"]) != {"merchant", "stranger"}
-            or policy["secondary_tags_grant_planning"]
             or policy["personal_includes_grant_planning"]
             or not policy["manual_followups_allowed"]
         ):

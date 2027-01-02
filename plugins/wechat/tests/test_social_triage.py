@@ -81,18 +81,15 @@ def test_social_controls_each_route_and_default_silence(engine):
     assert business_counts(t.db)["social_triage"] == 2
 
 
-@pytest.mark.parametrize("tag", ["merchant", "stranger"])
-def test_tag_precedence_and_inflight_change(engine, tag):
+@pytest.mark.parametrize(
+    "tags", [("merchant", "family"), ("partner", "merchant"), ("stranger",), ("stranger", "silent")]
+)
+def test_exclusion_and_inflight_change(engine, tags):
     t = engine
-
-    def change():
-        with t.db:
-            t.db.execute("INSERT INTO person_tags VALUES (?,?,0)", (t.person, tag))
-
     t.receive(message("a", "你能把资料发给我吗？"))
 
     def analyze(_):
-        change()
+        classify(t, *tags)
         return {"routes": [TASK, REPLY], "report": "urgent"}
 
     assert t.decide(analyze)
@@ -132,8 +129,7 @@ def test_recheck_before_delivery(engine, cause):
     elif cause == "removed":
         t.sync.store.delete(KEY, ["a"])
     elif cause == "retag":
-        with t.db:
-            t.db.execute('INSERT INTO person_tags VALUES (?,"stranger",0)', (t.person,))
+        classify(t, "stranger")
     elif cause == "stale":
         t.now[0] += 7 * 3600
     else:
@@ -268,13 +264,10 @@ def test_triage_readonly_and_user_filter_catalogue(engine, tmp_path):
 PLAN = {"event": "plan_confirm", "action": "task.plan", "hook": "open_plan"}
 
 
-def classify(t, primary, extra=None):
+def classify(t, *tags):
     with t.db:
         t.db.execute("DELETE FROM person_tags WHERE person_id=?", (t.person,))
-        if primary:
-            t.db.execute("INSERT INTO person_tags VALUES(?,?,1)", (t.person, primary))
-        if extra:
-            t.db.execute("INSERT INTO person_tags VALUES(?,?,0)", (t.person, extra))
+        t.db.executemany("INSERT INTO person_tags VALUES(?,?,0)", [(t.person, tag) for tag in tags])
 
 
 def assert_no_automation(t):
@@ -282,20 +275,17 @@ def assert_no_automation(t):
         assert t.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize(
-    "primary,extra",
-    [("classmate", "family"), ("classmate", "partner"), ("classmate", None), (None, "family")],
-)
-def test_classmate_can_receive_notice_but_no_automatic_actions(engine, primary, extra):
+@pytest.mark.parametrize("tags", [("classmate",), ("course_team", "classmate", "shared_plans")])
+def test_classmate_can_receive_notice_but_no_automatic_actions(engine, tags):
     t = engine
-    classify(t, primary, extra)
+    classify(t, *tags)
     with t.db:
         t.db.execute("INSERT INTO person_subscriptions VALUES(?,'plan_confirm',1,0)", (t.person,))
     t.receive(message("a", "明天答辩改到三楼，请带证件。"))
     assert t.decide({"routes": [], "report": "notice"})
     payload = t.decisions[0]
     assert payload["intake_mode"] == "notify_only" and payload["options"] == []
-    assert payload["tags"][0] in ("同学", "未分类")
+    assert "同学" in payload["tags"]
     assert t.deliver() and not t.deliver() and len(t.sent) == 1
     assert "答辩" not in str(t.sent) and "跟进 #" not in str(t.sent)
     assert t.records()[0]["routes"] == []
@@ -307,14 +297,28 @@ def test_classmate_can_receive_notice_but_no_automatic_actions(engine, primary, 
     assert_no_automation(t)
 
 
-@pytest.mark.parametrize("primary", ["family", "partner"])
-def test_trusted_confirmed_plan_is_one_local_action(engine, primary):
+@pytest.mark.parametrize(
+    "tags",
+    [
+        ("family",),
+        ("partner",),
+        ("family", "classmate"),
+        ("classmate", "family"),
+        ("partner", "classmate"),
+        ("classmate", "partner"),
+        ("family", "shared_plans", "partner", "classmate"),
+    ],
+)
+def test_trusted_confirmed_plan_is_one_local_action(engine, tags):
     t = engine
-    classify(t, primary)
+    classify(t, *tags)
     event = "明天下午三点一起去车站，已经定了。"
     t.receive(message("a", event))
     assert t.decide({"routes": [PLAN], "report": "none"})
-    assert PLAN in t.decisions[0]["options"] and t.decisions[0]["intake_mode"] == "planning"
+    assert t.decisions[0]["options"].count(PLAN) == 1 and t.decisions[0]["intake_mode"] == "planning"
+    assert (
+        t.db.execute("SELECT count(*) FROM action_runs WHERE action_id='task.plan'").fetchone()[0] == 1
+    )
     assert t.records()[0]["routes"] == [PLAN] and not t.deliver()
     assert t.db.execute("select count(*) from timer_jobs").fetchone()[0] == 1
     assert t.db.execute("select reason_code from followup_history").fetchone()[0] == "planned"
@@ -324,6 +328,38 @@ def test_trusted_confirmed_plan_is_one_local_action(engine, primary):
         ("task", "pending", "active", t.clock() + 29 * 3600000)
     ]
     assert len(t.records()) == 2 and t.records()[0]["items"] == t.records()[1]["items"]
+
+
+@pytest.mark.parametrize("relation", ["family", "partner"])
+def test_overlapping_tags_and_event_routes_run_shared_hook_once(engine, relation):
+    t = engine
+    tags = ("classmate", relation, "course_team", "shared_plans")
+    classify(t, *tags)
+    prompt = {"event": "reply_needed", "action": "reply.open", "hook": "open_reply"}
+    t.receive(message("a", "能发一份课程讲义吗？"))
+
+    def reverse_order(payload):
+        # Reordering labels while the model runs cannot invalidate an identical policy.
+        classify(t, *reversed(tags))
+        assert payload["intake_mode"] == "planning"
+        assert all(payload["options"].count(route) == 1 for route in (prompt, PLAN, REPLY, TASK))
+        return {"routes": [prompt, REPLY, TASK], "report": "notice"}
+
+    assert t.decide(reverse_order) and not t.decide()
+    assert t.records()[0]["state"] == "decided"
+    assert t.deliver() and not t.deliver() and len(t.sent) == 1
+    assert dict(t.db.execute("SELECT action_id, count(*) FROM action_runs GROUP BY action_id")) == {
+        "reply.open": 1,
+        "task.suggest_material": 1,
+    }
+    assert dict(t.db.execute("SELECT action_id, count(*) FROM action_sources GROUP BY action_id")) == {
+        "reply.open": 2,
+        "task.suggest_material": 1,
+    }
+    assert dict(t.db.execute("SELECT kind, count(*) FROM followups GROUP BY kind")) == {
+        "reply": 1,
+        "task": 1,
+    }
 
 
 def test_no_planning_after_downgrade_or_promotion_of_queued_message(engine):
@@ -338,14 +374,18 @@ def test_no_planning_after_downgrade_or_promotion_of_queued_message(engine):
     t.now[0] += 11
     assert t.decide() and not t.decisions[-1]["options"]
     t.receive(message("b", "明天开会", 11))
-    classify(t, "family")
-    assert t.decide() and t.decisions[-1]["intake_mode"] == "notify_only"
+    classify(t, "classmate", "family")
+    assert t.decide({"routes": [], "report": "notice"})
+    assert t.decisions[-1]["intake_mode"] == "notify_only"
+    assert t.decisions[-1]["options"] == []
+    assert set(t.decisions[-1]["tags"]) == {"同学", "家人"}
+    assert t.deliver() and len(t.sent) == 1
     assert_no_automation(t)
 
 
 def test_direct_plan_respects_subscription_and_no_time_guess(engine):
     t = engine
-    classify(t, "family")
+    classify(t, "classmate", "family", "partner", "shared_plans")
     with t.db:
         t.db.execute("INSERT INTO person_subscriptions VALUES(?,'plan_confirm',0,NULL)", (t.person,))
     t.receive(message("a", "请把包裹取回来。"))
@@ -375,8 +415,8 @@ def test_legacy_queue_upgrade_is_conservative_and_repeatable(engine):
     assert_no_automation(t)
 
 
-@pytest.mark.parametrize("primary", ["classmate", "merchant"])
-def test_ready_message_keeps_receipt_permissions_after_promotion(engine, primary):
+@pytest.mark.parametrize("received_tag", ["classmate", "merchant", "stranger"])
+def test_ready_message_keeps_receipt_permissions_after_promotion(engine, received_tag):
     from beeper_personal import followup_store as board
 
     t = engine
@@ -390,8 +430,7 @@ def test_ready_message_keeps_receipt_permissions_after_promotion(engine, primary
                 "person_id": t.person,
                 "rule_version": person["rule_version"],
                 "alias": person["alias"],
-                "primary_tag": tag,
-                "tags": ["partner"],
+                "tags": [tag],
                 "include": ["plan_confirm", "material_request"],
             },
         )
@@ -399,7 +438,7 @@ def test_ready_message_keeps_receipt_permissions_after_promotion(engine, primary
     # An earlier model decision blocks this chat before the next message reaches triage.
     change_to("classmate")
     t.receive(message("a", "普通消息"))
-    change_to(primary)
+    change_to(received_tag)
     t.receive(message("b", "明天下午三点开会，能把资料发我吗？", 1))
     assert dict(
         t.db.execute("SELECT m.id,w.state FROM message_work w JOIN messages m USING(msg_pk)")
@@ -409,9 +448,10 @@ def test_ready_message_keeps_receipt_permissions_after_promotion(engine, primary
     change_to("family")
     assert t.decide()
     drain(t.sync)
-    if primary == "classmate":
+    if received_tag == "classmate":
         assert t.decide({"routes": [], "report": "notice"})
         assert t.decisions[-1]["intake_mode"] == "notify_only"
+        assert t.decisions[-1]["tags"] == ["家人"]
         assert t.decisions[-1]["options"] == []
         assert t.deliver() and len(t.sent) == 1
     else:
@@ -436,7 +476,7 @@ def test_ready_self_commitment_as_classmate_cannot_activate_old_proposal(engine,
                 "person_id": t.person,
                 "rule_version": person["rule_version"],
                 "alias": person["alias"],
-                "primary_tag": tag,
+                "tags": [tag],
             },
         )
 

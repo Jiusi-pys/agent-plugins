@@ -223,7 +223,7 @@ body:has(dialog[open]){overflow:hidden}
       <path d="M30 92v12m-6-6h12m124-81v10m-5-5h10" stroke="#64b69a" stroke-width="3" stroke-linecap="round"/>
     </svg>
     <h2>从第一位联系人开始</h2>
-    <p>仅主关系为家人或伴侣时可自动建立本地事项。同学只按需通知。历史私聊可手动补记。</p>
+    <p>家人或伴侣可按订阅自动建立本地事项。仅选同学时按需通知。商家和陌生人不参与分析。历史私聊可手动补记。</p>
     <div class="start"></div>
   </div>
   <div class="guide rule"></div>
@@ -308,18 +308,32 @@ let data, view='items', filter='pending', offset=0, focusItem=null, focusPerson=
 let searchText='', serial=0, writing=false, toastTimer;
 const person = id => data.people.find(p=>p.person_id===id);
 const tagName = id => data.tags.find(t=>t.tag_id===id)?.name || id;
-const triageExcluded = tags => data.tags.some(t=>t.excludes_triage && tags.includes(t.tag_id));
+const relationshipIds = tags => tags.filter(id=>Object.hasOwn(relations,id));
+const conflicts = tags => tags.includes('stranger') && tags.some(id=>id!=='stranger' && id!=='silent');
+function intakeMode(tags) {
+  if(conflicts(tags) || !relationshipIds(tags).length) return null;
+  const selected=data.tags.filter(t=>tags.includes(t.tag_id));
+  if(selected.some(t=>t.excludes_triage || t.relation_mode==='excluded')) return 'excluded';
+  return selected.some(t=>t.relation_mode==='planning')?'planning':'notify_only';
+}
 const muted = p => p?.muted || data.tags.some(t=>t.muted && p?.tags.includes(t.tag_id));
 function intakeNote(mode,silent) {
-  if(mode==='excluded') return '商家或陌生人标签优先于其他设置，不分析、不上报，仍可手动补记。';
-  const local=mode==='planning'?'主关系为家人或伴侣，可按订阅自动建立待回复、待办和本地计划。':
-    '同学或未设主关系时不自动跟进，附加标签和个人订阅也不会自动生成事项。';
+  if(!mode) return '请选择至少一种关系，并核对标签是否兼容。';
+  if(mode==='excluded') return '含商家或陌生人标签时，所有来信均不分析、不上报，仍可手动补记。';
+  const local=mode==='planning'?'含家人或伴侣标签，可按合并后的订阅自动建立待回复、待办和本地计划。':
+    '仅选同学时不自动跟进。个人订阅不会扩大自动跟进范围。';
   return local+(silent?'静默时保留本地分析，暂停上报与模拟提醒。':'重要来信可按需通知本人。');
 }
-function inheritance(event,tags) {
-  if (!Array.isArray(event.tag_ids)) return '跟随标签';
+function subscriptionInfo(event,tags,choice,wait,custom) {
   const sources=event.tag_ids.filter(id=>tags.includes(id));
-  return sources.length ? '来自'+sources.map(tagName).join('、') : '标签未订阅';
+  const from=sources.length?'来自'+sources.map(tagName).join('、'):'标签未订阅';
+  if(choice==='off' || (!sources.length && choice!=='on')) return from;
+  const waits=sources.map(id=>event.tag_wait_ms[id]).filter(Number.isFinite);
+  const personal=choice==='on'?custom?.[event.event_id]:null;
+  const ms=personal ?? (wait!=null?wait*60000:waits.length?Math.min(...waits):event.default_wait_ms);
+  const source=personal!=null?'个人事件':wait!=null?'个人宽限':waits.length?'标签最短宽限':'事件默认';
+  const duration=ms%60000===0?ms/60000+' 分钟':ms/1000+' 秒';
+  return from+' · '+source+' '+duration;
 }
 function notify(message) {
   clearTimeout(toastTimer);
@@ -474,7 +488,8 @@ function entry(p,middle,tail,active,select) {
       by('detail').scrollIntoView({block:'start'});
     }
   },'entry'),active);
-  btn.append(span('avatar '+(relations[p?.primary_tag] || 'gray'),Array.from(p?.alias || '微')[0]),middle,tail);
+  const ids=relationshipIds(p?.tags || []);
+  btn.append(span('avatar '+(ids.length===1?relations[ids[0]]:'gray'),Array.from(p?.alias || '微')[0]),middle,tail);
   return btn;
 }
 function intro() {
@@ -520,7 +535,7 @@ function itemDetail(i) {
   const p=person(i.person_id), open=i.state==='pending', task=i.kind==='task';
   const status=stateLabel(i,p);
   const badge=box('row',pill(kindName(i),task?'blue':'green'),el('strong','',p?.alias || '联系人'));
-  if (p?.primary_tag) badge.append(pill(tagName(p.primary_tag),relations[p.primary_tag]));
+  for(const id of relationshipIds(p?.tags || [])) badge.append(pill(tagName(id),relations[id]));
   const head=box('pad summary',box('row spread',badge,small('事项 #'+i.followup_id)),
     el('h2','',i.title),small(date(i.opened_ms)+' 建立'));
   const notes=[status];
@@ -599,7 +614,7 @@ function contactList() {
     rows.replaceChildren();
     for (const p of matches) {
       const info=span('',el('b','ellipsis',p.alias),el('small','ellipsis',p.tags.map(tagName).join(' · ') || '未设置标签'));
-      const flag=p.intake_mode==='excluded'?pill('不分析','amber'):p.intake_mode==='notify_only'?pill(muted(p)?'仅分析':'按需通知'):muted(p)?pill('已静默','amber'):icon('right');
+      const flag=!intakeMode(p.tags)?pill('待核对','amber'):p.intake_mode==='excluded'?pill('不分析','amber'):p.intake_mode==='notify_only'?pill(muted(p)?'仅分析':'按需通知'):muted(p)?pill('已静默','amber'):icon('right');
       rows.append(entry(p,info,flag,selected===p,()=>{focusPerson=p.person_id; profile(p);}));
     }
     if (!matches.length) rows.append(blank(data.people.length?'没有匹配的联系人':'尚未绑定联系人',''));
@@ -613,15 +628,15 @@ function contactList() {
 function profile(p) {
   const heading=box('pad summary',box('row spread',el('h2','',p.alias),button('管理关系',()=>location.assign('/relationships#person='+encodeURIComponent(p.person_id)),'','edit')));
   const badges=box('row');
-  if (p.primary_tag) badges.append(pill(tagName(p.primary_tag)+' · 主关系',relations[p.primary_tag]));
-  for (const t of p.tags) if (t!==p.primary_tag) badges.append(pill(tagName(t)));
-  const planning=p.intake_mode==='planning';
-  heading.append(badges,box('banner '+(planning && !muted(p)?'green':'amber'),icon('bell'),intakeNote(p.intake_mode,muted(p))));
+  for (const t of p.tags) badges.append(pill(tagName(t),Object.hasOwn(relations,t)?relations[t]:'gray'));
+  const mode=intakeMode(p.tags) && p.intake_mode, planning=mode==='planning';
+  heading.append(badges,box('banner '+(planning && !muted(p)?'green':'amber'),icon('bell'),intakeNote(mode,muted(p))));
   const rules=box('pad rule stack',el('h3','',planning?'个人规则':'保存的订阅 · 不自动跟进'),
-    box('row spread',span('small','回复宽限'),span('',p.wait_minutes==null?'跟随关系模板':p.wait_minutes+' 分钟')));
+    box('row spread',span('small','回复宽限'),span('',p.wait_minutes==null?'按事件取标签最短宽限':p.wait_minutes+' 分钟')));
   for (const e of data.events) {
-    const enabled=p.include.includes(e.event_id), blocked=p.exclude.includes(e.event_id);
-    rules.append(box('row spread',span('',e.name),enabled?pill('个人开启',planning?'green':''):blocked?pill('个人关闭','amber'):pill(inheritance(e,p.tags))));
+    const choice=p.include.includes(e.event_id)?'on':p.exclude.includes(e.event_id)?'off':'inherit';
+    const summary=subscriptionInfo(e,p.tags,choice,p.wait_minutes,p.event_wait_ms);
+    rules.append(box('row spread',span('grow',e.name,el('br'),small(summary)),choice==='on'?pill('个人开启',planning?'green':'gray'):choice==='off'?pill('个人关闭','amber'):pill('跟随标签')));
   }
   const fix=box('pad rule stack',el('h3','','补记事项'),small('从这位联系人的历史私聊中选择一条消息，手动添加待回复或待行动。'),
     box('row',button('补记漏报',()=>manualForm(p),'primary','add')));
@@ -723,6 +738,16 @@ function personForm(p) {
     const q=searchBox('搜索昵称、会话名或微信身份');
     const list=box('choices');
     body.append(el('fieldset','',el('legend','','选择历史微信私聊'),q.parentElement,list));
+    function choose(next){
+      if(candidate && candidate!==next){
+        for(const option of options) option.checked=false;
+        for(const rule of subscriptions) rule.value='inherit';
+        mute.checked=false;
+        wait.value='';
+      }
+      candidate=next;
+      alias.value=Array.from(next?.name || next?.chat_title || '').slice(0,60).join('');
+    }
     function draw() {
       list.replaceChildren();
       const query=q.value.trim().toLowerCase();
@@ -731,69 +756,85 @@ function personForm(p) {
         const identity=[c.account_id,c.sender_id].filter(Boolean).join(' / ') || '本机记录 #'+c.msg_pk;
         if (!(who+' '+identity).toLowerCase().includes(query)) continue;
         const radio=input('radio','msg_pk',{value:c.msg_pk,required:true,checked:c===candidate});
-        radio.onchange=()=>{
-          candidate=c;
-          alias.value=Array.from(c.name || c.chat_title || '').slice(0,60).join('');
-        };
+        radio.onchange=()=>choose(c);
         list.append(el('label','choice',radio,span('grow',who,small(identity))));
       }
       if (!list.childElementCount) list.append(box('pad small',available.length?'没有匹配的私聊。':'暂无可绑定的私聊。请确认本地归档中有尚未绑定的微信来信。'));
     }
-    q.oninput=()=>{candidate=null; alias.value=''; draw();};
+    q.oninput=()=>{choose(null); draw();};
     q.onkeydown=ev=>{if(ev.key==='Enter') ev.preventDefault();};
     draw();
   }
-  const primary=select('primary_tag',data.tags.filter(t=>Object.hasOwn(relations,t.tag_id)).map(t=>[t.tag_id,t.name]),p?.primary_tag || '');
-  primary.prepend(new Option('请选择主关系',''));
-  primary.value=p?.primary_tag || '';
-  primary.required=true;
   const wait=input('number','wait_minutes',{placeholder:'跟随模板',min:1,max:10080,step:1,value:p?.wait_minutes ?? ''});
   const mute=input('checkbox','muted',{checked:Boolean(p?.muted)});
-  const others=box('options');
+  const identities=box('options'),features=box('options');
   const options=data.tags.map(t=>{
-    const check=input('checkbox','tags',{value:t.tag_id,checked:t.tag_id!==p?.primary_tag && Boolean(p?.tags.includes(t.tag_id))});
-    others.append(el('label','choice',check,t.name));
+    const check=input('checkbox','tags',{value:t.tag_id,checked:Boolean(p?.tags.includes(t.tag_id))});
+    const container=Object.hasOwn(relations,t.tag_id)?identities:features;
+    container.append(el('label','choice',check,t.name));
     return check;
   });
-  body.append(field('联系人别名',alias),box('split',field('主关系标签',primary),field('个人宽限（分钟）',wait)),
-    el('fieldset','',el('legend','','额外标签 · 可多选'),others),
+  const conflict=box('banner amber',box('stack',
+    '陌生人与已选标签冲突。移除陌生人可能开启分析，请调整后核对预览再保存。静默标签会保留。',
+    box('row',button('只保留陌生人关系',()=>resolveConflict(true)),button('移除陌生人',()=>resolveConflict(false)))));
+  conflict.setAttribute('role','alert');
+  body.append(box('split',field('联系人别名',alias),field('个人宽限（分钟）',wait)),
+    el('fieldset','',el('legend','','关系标签 · 可多选，至少一项'),identities),
+    el('fieldset','',el('legend','','功能标签 · 可选'),features),
+    small('陌生人只能与静默标签同选。商家可以与其他熟人关系同选，所有来信均不分析、不上报。'),
+    conflict,
     el('label','choice',mute,'个人静默，暂停上报与模拟提醒'));
   const exceptions=el('details','',el('summary','','个人订阅例外'));
   exceptions.open=Boolean(p?.include.length || p?.exclude.length);
-  const fields=box('stack',small('标签订阅会合并。可为此人单独开启或关闭某类事件。'));
+  const fields=box('stack',small('同一事件合并一次，宽限取命中标签中已设置的最短时间。个人事件设置和个人宽限优先。'));
   const subscriptions=data.events.map(e=>{
     const mode=p?.exclude.includes(e.event_id)?'off':p?.include.includes(e.event_id)?'on':'inherit';
     const control=select(e.event_id,[['inherit','跟随标签'],['on','个人开启'],['off','个人关闭']],mode);
     fields.append(el('label','except',span('',e.name,el('br'),small('')),control));
     return control;
   });
-  const selectedTags=()=>[primary.value,...options.filter(c=>c.checked && c.value!==primary.value).map(c=>c.value)];
+  const selectedTags=()=>[...new Set(options.filter(c=>c.checked).map(c=>c.value))];
+  function resolveConflict(keep){
+    if(!conflicts(selectedTags())) return;
+    for(const c of options){
+      if(c.value==='stranger') c.checked=keep;
+      else if(keep && c.value!=='silent') c.checked=false;
+    }
+    syncTags();
+    warning.scrollIntoView({block:'nearest'});
+  }
   const note=span('');
   const warning=box('banner amber',icon('bell'),note);
+  warning.setAttribute('role','status');
   body.append(warning);
   const syncTags=()=>{
-    for (const check of options) check.parentElement.hidden=check.value===primary.value;
     const tags=selectedTags();
-    const mode=triageExcluded(tags)?'excluded':data.tags.find(t=>t.tag_id===primary.value)?.primary_mode || 'notify_only';
+    const mode=intakeMode(tags);
+    conflict.hidden=!conflicts(tags);
     warning.className='banner '+(mode==='planning'?'green':'amber');
-    note.textContent=intakeNote(mode,muted({tags,muted:mute.checked}));
+    note.textContent=conflict.hidden?intakeNote(mode,muted({tags,muted:mute.checked})):'标签冲突，暂时无法保存。';
+    submit.disabled=!mode || !wait.validity.valid || (!p && !candidate);
     subscriptions.forEach((s,i)=>{
-      s.parentElement.querySelector('small').textContent=inheritance(data.events[i],tags);
+      s.parentElement.querySelector('small').textContent=subscriptionInfo(data.events[i],tags,s.value,wait.value?Number(wait.value):null,p?.event_wait_ms);
     });
   };
-  primary.onchange=others.onchange=mute.onchange=syncTags;
-  syncTags();
   exceptions.append(fields);
   body.append(exceptions,small('保存不会回放历史私聊。手动补记不受自动跟进范围限制。'));
   const submit=modal(p?'编辑联系人规则':'添加联系人',body,p?'保存规则':'绑定联系人',()=>{
     if (!p && !candidate) throw new Error('请选择一位历史私聊联系人。');
     if (!alias.value.trim()) throw new Error('请填写联系人别名。');
+    const tags=selectedTags();
+    if (!intakeMode(tags)) throw new Error('请核对关系标签。陌生人只能与静默标签同选。');
     const ids=mode=>subscriptions.filter(s=>s.value===mode).map(s=>s.name);
     change({op:'person',...(p ? {person_id:p.person_id,rule_version:p.rule_version} : {msg_pk:candidate.msg_pk}),
-      alias:alias.value.trim(),primary_tag:primary.value,tags:selectedTags(),wait_minutes:wait.value?Number(wait.value):null,
+      alias:alias.value.trim(),tags,wait_minutes:wait.value?Number(wait.value):null,
       muted:mute.checked,include:ids('on'),exclude:ids('off')},p?'已保存个人规则':'联系人已绑定');
   });
-  if (!p && !available.length) submit.disabled=true;
+  body.oninput=body.onchange=syncTags;
+  body.onkeydown=event=>{
+    if(event.key==='Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+  };
+  syncTags();
 }
 function manualForm(p) {
   const who=select('person_id',data.people.map(contact=>[contact.person_id,contact.alias]),p?.person_id);

@@ -115,8 +115,7 @@ def ctx(tmp_path, monkeypatch):
                 "op": "person",
                 "msg_pk": pk,
                 "alias": "小林",
-                "primary_tag": "partner",
-                "tags": ["course_team"],
+                "tags": ["partner", "course_team"],
                 "wait_minutes": 2,
             },
         )["person_id"]
@@ -192,7 +191,7 @@ def test_binding_and_manual_dedupe(ctx):
         "op": "person",
         "alias": "example",
         "person_id": person,
-        "primary_tag": "family",
+        "tags": ["family"],
         "include": ["material_request"],
         "exclude": ["plan_confirm"],
         "muted": True,

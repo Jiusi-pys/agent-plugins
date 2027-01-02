@@ -128,15 +128,15 @@ def _routes(db, uid):
 
 def _data(db, job):
     start = since(db)
-    if start is None:
+    if start is None or job["received_mode"] == "excluded":
         return None
     pk, uid = job["msg_pk"], job["person_id"]
     m = db.execute("SELECT * FROM messages WHERE msg_pk=?", (pk,)).fetchone()
     if not m or m["ts"] < start or _person(db, m) != uid:
         return None
     tags = db.execute(
-        """SELECT t.name,t.muted,pt.is_primary FROM tags t JOIN person_tags pt USING(tag_id)
-        WHERE person_id=? ORDER BY pt.is_primary DESC,t.tag_id""",
+        """SELECT t.name,t.muted FROM tags t JOIN person_tags pt USING(tag_id)
+        WHERE person_id=? ORDER BY t.name""",
         (uid,),
     ).fetchall()
     user = db.execute("SELECT alias,muted FROM people WHERE person_id=?", (uid,)).fetchone()
@@ -149,15 +149,12 @@ def _data(db, job):
     routes = _routes(db, uid) if mode == "planning" else set()
     if m["kind"] != "TEXT" or not (m["text"] or "").strip() or len(m["text"]) > 4000:
         routes.discard(("plan_confirm", "task.plan", "open_plan"))
-    labels = [r[0] for r in tags]
-    if not tags or not tags[0][2] or (mode == "notify_only" and labels[0] in ("家人", "伴侣")):
-        labels.insert(0, "未分类")
     model_input = {
         "intake_mode": mode,
         "text": (m["text"] or "")[:4000],
         "kind": m["kind"],
         "received_at": datetime.fromtimestamp(m["ts"] / 1000, ZONE).isoformat(timespec="seconds"),
-        "tags": labels,
+        "tags": [r[0] for r in tags],
         "options": [dict(zip(FIELDS, r)) for r in sorted(routes)],
         "pending_reply": bool(pending),
     }

@@ -23,8 +23,8 @@ def db(tmp_path):
         INSERT INTO people(person_id,alias) VALUES ('p','demo');
         INSERT INTO identities(account_id,sender_id,person_id,enabled_since_ms)
            VALUES ('wx','friend','p',1),('else','friend','p',1);
-        INSERT INTO person_tags VALUES ('p','partner',1),('p','classmate',0),('p','family',0);
-        UPDATE tag_subscriptions SET wait_ms=7200000 WHERE tag_id='partner';
+        INSERT INTO person_tags VALUES ('p','partner',0),('p','classmate',0),('p','family',0);
+        UPDATE tag_subscriptions SET wait_ms=7200000 WHERE tag_id IN ('family','partner');
         BEGIN IMMEDIATE;
     """)
     try:
@@ -334,8 +334,7 @@ def test_lease_recovery_and_no_interference_with_external_states(db):
 
 def test_personal_wait_and_manual_deadline_survive_tag_change(db):
     send(db, "晚上一起吃饭吗？")
-    db.execute("UPDATE person_tags SET is_primary=0")
-    db.execute("UPDATE person_tags SET is_primary=1 WHERE tag_id='family'")
+    db.execute("UPDATE tag_subscriptions SET wait_ms=3600000 WHERE tag_id='family'")
     refresh_policy(db, "p", T + M)
     assert item(db)["due_ms"] == T + H
     action(db, "reschedule", T + M, due=T + 4 * H)
@@ -386,8 +385,7 @@ def test_accept_with_explicit_time_survives_policy_change(db):
     send(db, "能发一下实验数据吗？")
     action(db, "done", T + M)
     action(db, "accept", T + M, "task", T + H)
-    db.execute("UPDATE person_tags SET is_primary=0")
-    db.execute("UPDATE person_tags SET is_primary=1 WHERE tag_id='family'")
+    db.execute("UPDATE tag_subscriptions SET wait_ms=3600000 WHERE tag_id='family'")
     refresh_policy(db, "p", T + 2 * M)
     assert tick(db, T + H - 1) == 0
     assert tick(db, T + H) == 1
@@ -417,8 +415,7 @@ def test_manually_reviewed_edit_can_be_rescheduled(db):
 
 
 def test_classmate_denied_even_outside_model_workflow(db):
-    db.execute("UPDATE person_tags SET is_primary=0")
-    db.execute("UPDATE person_tags SET is_primary=1 WHERE tag_id='classmate'")
+    db.execute("DELETE FROM person_tags WHERE tag_id!='classmate'")
     send(db, "帮我取快递，明天下午三点见，行吗？")
     msg = send(db, "帮我拿文件", work=False)
     process_message(db, msg, T, selected={("plan_confirm", "task.plan", "open_plan")})
@@ -427,8 +424,7 @@ def test_classmate_denied_even_outside_model_workflow(db):
 
 def test_old_task_proposal_not_promoted_by_inference_after_group_change(db):
     send(db, "能把实验数据发给我吗？")
-    db.execute("UPDATE person_tags SET is_primary=0")
-    db.execute("UPDATE person_tags SET is_primary=1 WHERE tag_id='classmate'")
+    db.execute("DELETE FROM person_tags WHERE tag_id!='classmate'")
     send(db, "好，我下午四点前发给你。", T + M, own=True)
     assert item(db, "task")["stage"] == "proposal"
     action(db, "accept", T + 2 * M, "task", T + H)

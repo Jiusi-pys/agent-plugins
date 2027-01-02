@@ -48,12 +48,10 @@ def test_only_same_owner_and_same_origin_can_mutate(archive, monkeypatch):
             return client.post("/api/change", json=values, headers=headers)
 
         for wrong in (2, 3, 4, 5):
-            assert (
-                change(op="person", msg_pk=wrong, alias="name", primary_tag="family").status_code == 400
-            )
-        result = change(op="person", msg_pk=1, alias="name", primary_tag="family", tags=["classmate"])
+            assert change(op="person", msg_pk=wrong, alias="name", tags=["family"]).status_code == 400
+        result = change(op="person", msg_pk=1, alias="name", tags=["family", "classmate"])
         person = result.json()["person_id"]
-        assert change(op="person", msg_pk=1, alias="duplicate", primary_tag="family").status_code == 400
+        assert change(op="person", msg_pk=1, alias="duplicate", tags=["family"]).status_code == 400
         assert not client.get("/api/messages", params={"person_id": person, "q": "群"}).json()[
             "messages"
         ]
@@ -107,14 +105,14 @@ def test_relationships_view_does_not_read_tasks_and_prevents_stale_saves(archive
         def save(**fields):
             return client.post(
                 "/api/change",
-                json={"op": "person", "alias": "新朋友", "primary_tag": "family", **fields},
+                json={"op": "person", "alias": "新朋友", "tags": ["family"], **fields},
                 headers=headers,
             )
 
         state = get()
         assert set(state) == {"people", "events", "tags", "candidates"}
         assert {t["tag_id"] for t in state["tags"] if t["excludes_triage"]} == {"merchant", "stranger"}
-        assert {t["tag_id"] for t in state["tags"] if t["primary_mode"] == "planning"} == {
+        assert {t["tag_id"] for t in state["tags"] if t["relation_mode"] == "planning"} == {
             "family",
             "partner",
         }
@@ -138,7 +136,10 @@ def test_relationships_view_does_not_read_tasks_and_prevents_stale_saves(archive
         pid = save(msg_pk=1).json()["person_id"]
         old = get()["people"][0]["rule_version"]
         assert save(person_id=pid).status_code == 400
-        assert save(person_id=pid, rule_version=old, muted=True, tags=["course_team"]).status_code == 200
+        assert (
+            save(person_id=pid, rule_version=old, muted=True, tags=["family", "course_team"]).status_code
+            == 200
+        )
         assert save(person_id=pid, rule_version=old, alias="过期提交").status_code == 400
         current = get()["people"][0]
         assert current["alias"] == "新朋友" and current["muted"] and current["rule_version"] != old
@@ -148,19 +149,26 @@ def test_relationships_view_does_not_read_tasks_and_prevents_stale_saves(archive
             save(
                 person_id=pid,
                 rule_version=current["rule_version"],
-                primary_tag="classmate",
-                tags=["family"],
+                tags=["family", "classmate", "family"],
                 include=["plan_confirm"],
             ).status_code
             == 200
         )
         current = get()["people"][0]
-        assert current["intake_mode"] == "notify_only"
+        assert current["intake_mode"] == "planning"
+        assert current["tags"] == current["relations"] == ["classmate", "family"]
+        assert "primary_tag" not in current
+        for invalid in (["family", "stranger"], ["stranger", "classmate"], ["silent"], []):
+            assert (
+                save(person_id=pid, rule_version=current["rule_version"], tags=invalid).status_code
+                == 400
+            )
+            assert get()["people"][0] == current
         for group in ("merchant", "stranger"):
             assert (
-                save(person_id=pid, rule_version=current["rule_version"], primary_tag=group).status_code
+                save(person_id=pid, rule_version=current["rule_version"], tags=[group]).status_code
                 == 200
             )
             current = get()["people"][0]
-            assert current["primary_tag"] == group and current["tags"] == [group]
+            assert current["relations"] == [group] and current["tags"] == [group]
             assert current["intake_mode"] == "excluded"

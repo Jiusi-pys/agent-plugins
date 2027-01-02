@@ -4,7 +4,15 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .archive_schema import EXTENSIONS, MESSAGES, SCHEMA, TRIAGE_GROUPS, VERSION
+from .archive_schema import (
+    EXTENSIONS,
+    MESSAGES,
+    RESOLVED_SUBSCRIPTIONS,
+    SCHEMA,
+    TAG_GUARDS,
+    TRIAGE_GROUPS,
+    VERSION,
+)
 
 BUSINESS_TABLES = (
     "message_work",
@@ -60,11 +68,11 @@ _REQUIRED = _BASE.union(
         "schedule_new",
         "schedule_change",
         "one_pending_reply",
-        "one_primary_tag",
         "check_episode_source",
         "check_item_source",
     },
 )
+_TAG_GUARDS = {"guard_person_tag_insert", "guard_person_tag_update"}
 
 
 def _schema(db, text):
@@ -96,6 +104,33 @@ def _require_current(db):
     names = {row[0] for row in db.execute("SELECT name FROM sqlite_schema")}
     if _version(db) != VERSION or not _REQUIRED.issubset(names):
         raise RuntimeError("Archive needs explicit offline migration or repair")
+    # A restored V2 may still have the legacy index. Never accept a partially upgraded schema.
+    old = "one_primary_tag" in names
+    if names & _TAG_GUARDS != (set() if old else _TAG_GUARDS):
+        raise RuntimeError("Archive relationship guards need repair")
+    return old
+
+
+def _check_strangers(db):
+    if db.execute("""
+        SELECT 1 FROM person_tags s JOIN person_tags t USING(person_id)
+        WHERE s.tag_id='stranger' AND t.tag_id NOT IN ('stranger','silent') LIMIT 1
+    """).fetchone():
+        raise RuntimeError("陌生人与其他关系标签冲突，请先复核联系人分组后重试")
+
+
+def _ensure_equal_tags(db):
+    if not _require_current(db):
+        return
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+        if not _require_current(db):  # Another worker upgraded while we waited for the lock.
+            return
+    _check_strangers(db)
+    db.execute("DROP INDEX one_primary_tag")
+    db.execute("UPDATE person_tags SET is_primary=0 WHERE is_primary<>0")
+    db.execute("DROP VIEW resolved_subscriptions")
+    _schema(db, TAG_GUARDS + RESOLVED_SUBSCRIPTIONS)
 
 
 def _create(db):
@@ -150,8 +185,8 @@ def initialize(db):
             db.execute("BEGIN IMMEDIATE")
             if _empty(db):  # Another new worker might have initialized it while we waited.
                 _create(db)
-    _require_current(db)
     with db:
+        _ensure_equal_tags(db)
         _ensure_groups(db)
         _ensure_plan(db)
         ensure_received_mode(db)
@@ -166,7 +201,10 @@ def business_counts(db):
 
 def verify(db):
     """Deep check on a writable connection. FTS5 rank=1 compares the index with its external content."""
-    _require_current(db)
+    old = _require_current(db)
+    _check_strangers(db)
+    if not old and db.execute("SELECT 1 FROM person_tags WHERE is_primary<>0 LIMIT 1").fetchone():
+        raise RuntimeError("Archive contains invalid relationship flags")
     if [r[0] for r in db.execute("PRAGMA integrity_check")] != ["ok"] or db.execute(
         "PRAGMA foreign_key_check"
     ).fetchone() is not None:
@@ -228,7 +266,7 @@ def migrate(path, legacy_path=None):
                 _create(db)
             elif _version(db) != VERSION:
                 _upgrade(db)
-            _require_current(db)
+            _ensure_equal_tags(db)
             _ensure_groups(db)
             _ensure_plan(db)
             ensure_received_mode(db)

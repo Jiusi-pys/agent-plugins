@@ -8,7 +8,7 @@ import uuid
 from contextlib import closing, contextmanager
 
 from .archive_schema import TRIAGE_GROUPS
-from .followup_rules import PLANNING_RELATIONS, intake_mode
+from .followup_rules import RELATIONS, STRANGER_COMPATIBLE, resolve_intake, validate_tags
 from .followups import operate, refresh_policy, revise
 from .wechat_listener import transaction
 
@@ -19,21 +19,21 @@ EVENTS = {
     "check_in": "报平安",
     "errand_request": "帮忙办事",
 }
-RELATIONS = ("classmate", "family", "partner", *TRIAGE_GROUPS)
 INBOX_POLICY = {
     "scope": "bound_wechat_single",
-    "primary_tag_modes": {
-        tag: "excluded"
-        if tag in TRIAGE_GROUPS
-        else "planning"
-        if tag in PLANNING_RELATIONS
-        else "notify_only"
-        for tag in RELATIONS
+    "relation_modes": {tag: resolve_intake({tag}) for tag in RELATIONS},
+    "relationship_model": "unordered_set",
+    "requires_relation": True,
+    "exclusive_tags": {"stranger": {"compatible_with": sorted(STRANGER_COMPATIBLE)}},
+    "merge": {
+        "subscriptions": "union",
+        "tag_wait_ms": "min_non_null",
+        "person_overrides": True,
+        "deduplicate_by": ["message", "action"],
     },
     "default_mode": "notify_only",
     "exclusion_tags": sorted(TRIAGE_GROUPS),
     "exclusion_scope": "any_tag",
-    "secondary_tags_grant_planning": False,
     "personal_includes_grant_planning": False,
     "manual_followups_allowed": True,
     "muted": {"preserves_local_analysis": True, "report_allowed": False},
@@ -153,7 +153,7 @@ def page(db, view="pending", offset=0, limit=100):
 def _person(db, row):
     person = row["person_id"]
     tags = db.execute(
-        "SELECT tag_id,is_primary FROM person_tags WHERE person_id=? ORDER BY tag_id", (person,)
+        "SELECT tag_id FROM person_tags WHERE person_id=? ORDER BY tag_id", (person,)
     ).fetchall()
     exceptions = db.execute(
         "SELECT event_id,enabled,wait_ms FROM person_subscriptions WHERE person_id=? ORDER BY event_id",
@@ -163,8 +163,7 @@ def _person(db, row):
         "person_id": person,
         "alias": row["alias"],
         "muted": bool(row["muted"]),
-        "tags": [t for t, _ in tags],
-        "primary_tag": next((t for t, p in tags if p), None),
+        "tags": [r[0] for r in tags],
         "wait_minutes": row["wait_ms"] // 60000 if row["wait_ms"] else None,
         "event_wait_ms": {e: w for e, _, w in exceptions if w is not None},
         "include": [e for e, a, _ in exceptions if a],
@@ -172,7 +171,8 @@ def _person(db, row):
     }
     # Optimistic concurrency shared by the main board and the dedicated editor.
     info["rule_version"] = hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
-    info["intake_mode"] = intake_mode(db, person)
+    info["intake_mode"] = resolve_intake(set(info["tags"]))
+    info["relations"] = [tag for tag in info["tags"] if tag in RELATIONS]
     return info
 
 
@@ -222,7 +222,7 @@ def relationships(db):
             {
                 **tag,
                 "excludes_triage": tag["tag_id"] in TRIAGE_GROUPS,
-                "primary_mode": INBOX_POLICY["primary_tag_modes"].get(tag["tag_id"]),
+                "relation_mode": INBOX_POLICY["relation_modes"].get(tag["tag_id"]),
             }
             for tag in _list(db, "SELECT tag_id,name,muted FROM tags ORDER BY rowid")
         ],
@@ -291,18 +291,16 @@ def _choices(body, key, allowed):
 def save_person(db, body, now):
     alias = body.get("alias")
     muted = body.get("muted", False)
-    primary = body.get("primary_tag")
+    if "primary_tag" in body:
+        raise ValueError("关系已改为平级多选，请刷新后核对完整标签再保存")
     wait = body.get("wait_minutes")
     if not isinstance(alias, str) or not 1 <= len(alias.strip()) <= 60 or type(muted) is not bool:
         raise ValueError("请填写不超过 60 字的联系人别名")
-    if primary not in RELATIONS or (
-        wait is not None and (type(wait) is not int or not 1 <= wait <= 10080)
-    ):
-        raise ValueError("请选择主关系，宽限时间为 1 至 10080 分钟")
+    if wait is not None and (type(wait) is not int or not 1 <= wait <= 10080):
+        raise ValueError("宽限时间为 1 至 10080 分钟")
     available = {t[0] for t in db.execute("SELECT tag_id FROM tags")}
-    if primary not in available:
-        raise ValueError("请先重启本机归档服务以加载新的主关系标签")
-    tags = _choices(body, "tags", available) | {primary}
+    tags = _choices(body, "tags", available)
+    validate_tags(tags)
     include = _choices(body, "include", EVENTS)
     exclude = _choices(body, "exclude", EVENTS)
     if include & exclude:
@@ -335,7 +333,7 @@ def save_person(db, body, now):
         )
     db.execute("DELETE FROM person_tags WHERE person_id=?", (person,))
     db.executemany(
-        "INSERT INTO person_tags VALUES(?,?,?)", [(person, t, t == primary) for t in sorted(tags)]
+        "INSERT INTO person_tags(person_id, tag_id) VALUES(?,?)", [(person, t) for t in sorted(tags)]
     )
     # Keep individual event timers when the edited subscription is retained.
     waits = dict(

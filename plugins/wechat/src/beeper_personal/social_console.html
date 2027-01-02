@@ -224,8 +224,8 @@ dialog .text{background:white}
 <script nonce="__NONCE__">
 'use strict';
 const pages={
-  flows:['全链路','','这里只展示主关系为家人或伴侣的自动跟进路径。同学的按需通知请查看共治记录。'],
-  users:['用户','Users','查看主关系、来信分析范围与已有待处理事项。所有已绑定联系人均可手动补记。'],
+  flows:['全链路','','含家人或伴侣标签且未被排除的联系人可自动跟进。相同事件与动作合并展示，按需通知见共治记录。'],
+  users:['用户','Users','查看联系人拥有的全部关系、来信分析范围和待处理事项。所有已绑定联系人均可手动补记。'],
   events:['事件','Events','查看事件识别条件、默认宽限和关联动作。'],
   actions:['动作','Actions','查看哪些事件共用同一个动作，以及动作调用的函数。'],
   hooks:['处理函数','Hooks','查看本机登记的 Hook、用途与调用来源。'],
@@ -335,6 +335,7 @@ const titleOf=(k,row)=>k==='users'?row.alias:row.name;
 const modeName=mode=>({local:'本地处理',simulated:'模拟执行',reserved:'预留接口'})[mode] || mode;
 const modeBadge=mode=>badge(modeName(mode),mode==='local'?'green':mode==='simulated'?'blue':'');
 const intakeNames={planning:'自动跟进',notify_only:'按需通知',excluded:'不分析'};
+const relationNames=user=>user.relations.join('、') || '未设置关系';
 const intakeBadge=row=>row.excluded?badge('不分析'):row.muted?badge(row.intake_mode==='planning'?'自动跟进 · 静默':'仅分析','gold'):badge(intakeNames[row.intake_mode],row.intake_mode==='planning'?'green':'blue');
 const readyBadge=row=>row.ready?badge('可用','green'):badge('未就绪');
 function nameOf(k,id){
@@ -394,9 +395,9 @@ function description(row){
   if(page==='flows'){
     const p=lookup('users',row.person_id),e=lookup('events',row.event_id),h=lookup('hooks',row.handler);
     detail.append(fields([
-      ['关系标签',p?.tags.join('、') || '暂无'],['处理方式',row.muted?'静默，保留本机事项':'按订阅规则跟进'],
+      ['关系标签',p?relationNames(p):'暂无'],['处理方式',row.muted?'静默，保留本机事项':'按订阅规则跟进'],
       ['回复宽限',duration(row.wait_ms)],['识别条件',e?.matcher],['动作编号',row.action_id],['Hook 函数',row.handler],
-      ['函数用途',h?.description]
+      ['宽限规则','个人事件设置和个人宽限优先。多项标签命中时取最短的已设宽限。'],['函数用途',h?.description]
     ]),div('row',...stages.map(k=>link(k,'查看'+pages[k][0],keyOf(k,row)))));
     return detail;
   }
@@ -407,7 +408,7 @@ function description(row){
   }
   const paths=view.flows.filter(f=>keyOf(page,f)===id);
   const info={
-    users:()=>[['主关系',row.primary_tag || '未设置'],['来信分析',row.excluded?'已排除，不分析、不上报':row.muted?'保留本地分析，静默不上报':'重要来信按需通知本人'],['自动建立事项',row.intake_mode==='planning'?'可按订阅建立待回复、待办和本地计划':'关闭，仍可手动补记'],['所有标签',row.tags.join('、') || '暂无'],['待处理事项',row.pending]],
+    users:()=>[['关系标签',relationNames(row)],['来信分析',row.excluded?'已排除，不分析、不上报':row.muted?'保留本地分析，静默不上报':'重要来信按需通知本人'],['自动建立事项',row.intake_mode==='planning'?'可按订阅建立待回复、待办和本地计划':'关闭，仍可手动补记'],['功能标签',row.tags.filter(name=>!row.relations.includes(name)).join('、') || '暂无'],['待处理事项',row.pending]],
     events:()=>[['识别条件',row.matcher],['默认宽限',duration(row.default_wait_ms)],['识别次数',row.count],['关联动作',references('actions',row.actions)]],
     actions:()=>[['来源事件',references('events',row.events)],['处理函数',references('hooks',[row.handler])],['执行方式',modeName(row.mode)],['执行次数',row.count]],
     hooks:()=>[['函数用途',row.description],['来源动作',references('actions',row.actions)],['执行方式',modeName(row.mode)],['调用次数',row.count]]
@@ -447,8 +448,8 @@ function decisions(){
   const manage=el('a','badge green','管理标签 →');manage.href='/control/relationships';
   const tasks=el('a','badge blue','核对与纠正事项 →');tasks.href='/control/followups';
   out.append(div('panel pad stack',div('row spread',el('h2','','来信分析范围'),badge(info.enabled?'已启用':'未启用',info.enabled?'green':'')),
-    div('','主关系为家人或伴侣的 '+view.users.filter(u=>u.intake_mode==='planning').length+' 位联系人可按订阅自动建立本地事项。同学和未设主关系的 '+view.users.filter(u=>u.intake_mode==='notify_only').length+' 位联系人只按需通知，相关上报仍可在这里核对。'),
-    small('商家、陌生人标签优先于全部订阅，不分析、不上报。未绑定的身份不参与。静默保留本地分析，暂停上报。'),
+    div('','有 '+view.users.filter(u=>u.intake_mode==='planning').length+' 位联系人可按订阅自动建立本地事项，另有 '+view.users.filter(u=>u.intake_mode==='notify_only').length+' 位联系人只按需通知。同一人有多种关系也只计一次。'),
+    small('含家人或伴侣标签可自动跟进，仅选同学只按需通知。含商家或陌生人标签则不分析、不上报。未绑定的身份不参与。静默保留本地分析，暂停上报。'),
     small('值得留意的来信、紧急求助、临近截止、需要立即决定或具体风险可报告至本人的 Telegram 私聊。不会自动联系微信好友或创建真实提醒。'),
     div('row',manage,tasks)));
   const counts=div('metrics');
@@ -551,7 +552,7 @@ function catalogue(){
       if(focus) row.open=true;
     }
     if(!selected.length){
-      const hint=page==='flows'?'主关系为家人或伴侣且存在有效订阅时，会在这里显示自动跟进路径。':'刷新后可读取最新配置。';
+      const hint=page==='flows'?'含家人或伴侣标签、未被排除且存在有效订阅时，会在这里显示自动跟进路径。':'刷新后可读取最新配置。';
       body.append(empty(hasFilter?'无匹配项':'暂无'+title,hasFilter?'可以清除筛选后重新查找。':hint));
     }
     count.textContent='共 '+selected.length+' 条';
@@ -673,7 +674,7 @@ function previewForm(previous){
       controls.append(el('label','',label,input));
     };
     if(!apple){
-      const people=view.users.map((u,i)=>[u.person_id,u.alias+' · '+(u.primary_tag || '未分类')+' · '+(i+1)]);
+      const people=view.users.map((u,i)=>[u.person_id,u.alias+' · '+relationNames(u)+' · '+(i+1)]);
       field('微信联系人','person_id',select('微信联系人',[['','请选择已绑定联系人'],...people]));
       const text=el('textarea');text.rows=4;text.maxLength=4000;
       field(type==='auto_reply'?'自动回复正文':'消息正文','text',text);

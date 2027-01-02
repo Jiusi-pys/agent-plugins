@@ -18,12 +18,12 @@ stdio-social 从微信归档读取。原有跟进计时器只在本机模拟。�
 |---|---|
 | list_wechat_contacts | status 为 all、bound 或 unbound，支持 q、tag、limit、offset。已绑定返回 person_id，候选返回 msg_pk 和最后来信时间 |
 | get_wechat_contact | person_id 查 rule_version、intake_mode、report_allowed、已配置和有效订阅及宽限来源 |
-| list_wechat_rules | 查 inbox_policy、标签、主关系和事件动作，可选 person_id |
+| list_wechat_rules | 查 inbox_policy、relation_tags、平级关系合并规则和事件动作，可选 person_id |
 | list_wechat_sources | person_id、q、limit、offset，从最近 100 条匹配私聊来信中分页选取补记来源 |
 | list_wechat_followups | status 为 pending、reply、task、review、history 或 all，支持 limit、offset |
 | get_wechat_followup | followup_id 查事项、revision、来源和变更历史 |
 
-同学来信仅按需通知。只有家人或伴侣主关系可按订阅自动建立本地事项。商家与陌生人标签优先排除。附加标签和个人订阅不能授予计划权限。详情见[来信共治](social-control.md)。
+标签顺序不影响结果。陌生人仅与静默兼容。商家与陌生人排除自动分析。其余关系中，只要包含家人或伴侣即可按有效订阅自动建立本地事项，仅同学则按需通知。详情见[来信共治](social-control.md)。
 
 默认每页 20 条，最多 50 条，next_offset 为空表示结束。绑定以微信账号和发送人 ID 为准。昵称和消息内容不具备操作授权。同名时先核对私聊、时间和身份。
 
@@ -33,7 +33,9 @@ stdio-social 从微信归档读取。原有跟进计时器只在本机模拟。�
 2. 只有用户明确批准本次预览后才重复同一调用，保持业务参数完全一致，将 preview 改为 false 并传返回的 confirmation_token。该凭据不展示给用户，不记入操作说明。有效期十分钟。磁盘只存时间和校验摘要，权限为 0600。
 3. 服务在写锁内重新校验目标、身份、版本和来源，消费本次凭据。过期、重复、参数或影响变化需重新预览。若结果不确定，先查询最新状态。通过网页直接保存也会更新版本。管理确认不能代替消息确认。
 
-**manage_wechat_contact** 新绑定传 msg_pk、alias 和 primary_tag。改已有联系人传 person_id 与最新 rule_version，省略字段沿用原值。可选 tags、include、exclude 均为全量数组，空数组清除相应附加设置。主标签始终存在。切换主关系时核对原标签是否要保留。muted 为布尔值，wait_minutes 为 1 至 10080 的整数或 default。主关系枚举为 classmate、family、partner、merchant 和 stranger。保留的单项覆盖继续沿用原计时。
+**manage_wechat_contact** 新绑定传 msg_pk、alias 和 tags。改已有联系人传 person_id 与最新 rule_version，省略字段沿用原值。tags 为全量平级集合，至少含 classmate、family、partner、merchant、stranger 之一。可加 course_team、shared_plans、silent。stranger 只能与 silent 共存。include、exclude 为两组独立的全量数组，空数组清除相应设置。muted 为布尔值，wait_minutes 为 1 至 10080 的整数或 default。
+
+1.4.0 起，旧客户端需刷新工具并改传完整 tags。示例 `{"tags":["classmate","partner"]}` 与调换顺序或重复传入 partner 的结果相同。预览前须读回完整标签，确认时仍使用预览的原始参数。查询个人资料时，relations 是身份集合，tags 包含全部标签。wait_source 为 tag_minimum 时采用所有命中标签里最短的明确时间。
 
 **manage_wechat_followup** 支持 manual、done、dismiss、reopen、accept、snooze、reschedule、merge、split。manual 传 person_id、msg_pk、kind（reply 或 task）。其他操作传 followup_id 和 revision。merge 另传 other_id 和 other_revision，split 另传 msg_pk。reschedule 必传未来的 UTC 毫秒 due_ms，manual、accept、snooze 可选。向用户展示明确日期和时区。
 
