@@ -1,6 +1,6 @@
 # wechat
 
-通过本机 Beeper 查询微信会话和历史归档，预览并确认即时消息、预约和改期。本机微信跟进台按平级关系集合计算来信权限。仅有同学关系时按需通知，只有家人或伴侣的明确交代与确定约定才能自动成为本地计划。普通到期提醒仍为本机模拟。Ubuntu 后台持续同步最近消息，每周全量读取并生成经恢复验证的 SQLite 备份。ChatGPT 通过 OpenAI 私有隧道接入。
+通过本机 Beeper 查询微信会话和历史归档，预览并确认即时消息、预约和改期。本机微信跟进台按平级关系集合计算来信权限。仅有同学关系时按需通知，只有家人或伴侣的明确交代与确定约定才能自动成为本地计划。[双向事件与个人授权](docs/social-control.md)支持每 30 秒复查私聊、合并未回复来信、区分答复与活动约定。持续授权仅供本机模拟。Ubuntu 后台持续同步最近消息，每周全量读取并生成经恢复验证的 SQLite 备份。ChatGPT 通过 OpenAI 私有隧道接入。
 
 本项目借鉴 [wechat-link](https://github.com/zaidiqiu/wechat-link) 的工具命名、无状态 MCP 和发送权限分离。独立实现，直接使用 [Beeper Server 的本地 HTTP API](https://developers.beeper.com/desktop-api/)。不部署 Cloudflare Worker，不自行处理 Matrix 登录或消息解密。微信 Cloud 接入仍依赖 Beeper 的云端微信桥。
 
@@ -91,7 +91,7 @@ systemctl --user status beeper-personal-sync.service
 
 [关系管理](http://127.0.0.1:8765/relationships) 可按账号、标签和静默状态筛选，查看每种事件的继承来源和最终宽限。[未绑定名单](http://127.0.0.1:8765/relationships#unbound) 仅列出当前可核对的私聊身份。保存规则时检查修改版本，旧页面如遇冲突应重新核对。关系页只请求身份和规则数据。
 
-[社交管家私网控制中心](docs/social-control.md)提供单独的用户、事件、动作、处理函数、全链路和能力说明页面。微信主动发送、预约、单次自动回复和真实 Apple 提醒均须本人在 Tailscale 控制页逐项核准。已配对的 Mac 通过 [EventKit 桥接程序](bridge/eventkit/README.md)处理已批准的单条提醒。原跟进计时器仍仅作本地模拟。
+[社交管家私网控制中心](docs/social-control.md)提供单独的用户、事件、动作、处理函数、全链路和能力说明页面。微信主动发送、预约、单次自动回复和真实 Apple 提醒均须本人在 Tailscale 控制页逐项核准。已配对的 Mac 通过 [EventKit 桥接程序](bridge/eventkit/README.md)在 iCloud「社交」清单创建提醒，或按原创建编号与标题核对后勾选原项。每次均须独立批准。清单不可用则暂停，保持系统默认清单不变。原跟进计时器仍仅作本地模拟。
 
 ### 旧库升级
 

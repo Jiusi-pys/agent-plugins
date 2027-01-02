@@ -86,6 +86,18 @@ def normalize(aid, cid, m):
     )
 
 
+def delivered(item):
+    """Unsent local echoes are archive data, never evidence of a reply."""
+    if item.get("isSender") is not True or item.get("isDeleted") or item.get("isHidden"):
+        return True
+    if item.get("isPending") or item.get("isScheduled") or item.get("isFailed"):
+        return False
+    if "sendStatus" not in item:
+        return True
+    status = item["sendStatus"]
+    return isinstance(status, dict) and status.get("status") == "SUCCESS"
+
+
 def recent_records(key, items, since):
     records = [normalize(*key, item) for item in items]
     if since is None:
@@ -212,7 +224,7 @@ class Archive:
         newest = items[0]["id"] if items else None
         now = self.now()
         with self.db:
-            self._store_records(key, records, notify=not history)
+            self._store_records(key, records, items=items, notify=not history)
             if history:
                 self._cursor(key, "history", older)
                 self.db.execute(
@@ -246,15 +258,18 @@ class Archive:
             columns = "older=NULL" if history else "candidate=NULL,catchup=NULL"
             self.db.execute("UPDATE chats SET " + columns + " WHERE account_id=? AND id=?", key)
 
-    def _store_records(self, key, records, *, notify=True):
+    def _store_records(self, key, records, *, items=(), notify=True):
         self.db.executemany(UPSERT, records)
         if notify and records and self.on_records is not None:
-            self.on_records(self.db, key, records)
+            unsent = {item["id"] for item in items if not delivered(item)}
+            self.on_records(
+                self.db, key, [r for r in records if r[2] not in unsent] if unsent else records
+            )
 
     def upsert(self, key, items, *, since=None):
         records, past_window = recent_records(key, items, since)
         with self.db:
-            self._store_records(key, records)
+            self._store_records(key, records, items=items)
         return past_window
 
     def delete(self, key, ids):

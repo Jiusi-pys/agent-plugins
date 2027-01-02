@@ -16,21 +16,22 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 POLL_MS = 15_000
 DELIVERY_MS = 10_000
 RECEIPT_MS = 20_000
 ID = re.compile("[0-9a-f]{32}")
-RESULTS = ("created", "failed", "expired", "unknown")
+RESULTS = ("created", "completed", "failed", "expired", "unknown")
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS live (
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-  poll TEXT NOT NULL, until_ms INTEGER NOT NULL
+  poll TEXT NOT NULL, until_ms INTEGER NOT NULL, binding TEXT
 );
 CREATE TABLE IF NOT EXISTS requests (
   request_id TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, poll TEXT,
   title TEXT, due_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
   updated_ms INTEGER NOT NULL, status TEXT NOT NULL, delivery TEXT UNIQUE,
+  op TEXT, binding TEXT, origin_id TEXT,
   CHECK((status='pending')=(title IS NOT NULL))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS active_poll ON requests(poll) WHERE status='pending';
@@ -43,6 +44,20 @@ def _now():
 
 def _path(data):
     return data / "eventkit" / "actions.sqlite3"
+
+
+def _upgrade(db):
+    """Retain historical receipts. An unbound pre-upgrade delivery is never a target."""
+    if "binding" not in {r[1] for r in db.execute("PRAGMA table_info(live)")}:
+        db.execute("DELETE FROM live")
+        db.execute("ALTER TABLE live ADD COLUMN binding TEXT")
+    if "binding" not in {r[1] for r in db.execute("PRAGMA table_info(requests)")}:
+        db.execute("UPDATE requests SET status='expired',title=NULL WHERE status='pending'")
+        db.execute("ALTER TABLE requests ADD COLUMN op TEXT")
+        db.execute("ALTER TABLE requests ADD COLUMN binding TEXT")
+        db.execute("ALTER TABLE requests ADD COLUMN origin_id TEXT")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_completion ON requests(origin_id)
+                  WHERE op='complete' AND status IN ('pending','dispatched','completed','unknown')""")
 
 
 @contextmanager
@@ -60,15 +75,17 @@ def _db(data, *, write=False):
             db.executescript(_SCHEMA)
             db.execute("BEGIN IMMEDIATE")
         with db:
+            if write:
+                _upgrade(db)
             yield db
 
 
 def _active(db, now):
-    row = db.execute("SELECT poll,until_ms FROM live WHERE singleton=1").fetchone()
+    row = db.execute("SELECT poll,until_ms,binding FROM live WHERE singleton=1").fetchone()
     return row if row and 0 < row["until_ms"] - now <= POLL_MS else None
 
 
-def _status(data, db, now):
+def _status(data, db, now, *, claiming=False):
     out = {
         "ready": False,
         "write_enabled": False,
@@ -80,7 +97,8 @@ def _status(data, db, now):
         "accessible_lists": 0,
         "writable_lists": 0,
         "icloud_lists": 0,
-        "default_writable": False,
+        "social_writable": False,
+        "binding": None,
         "reason": "offline",
     }
     try:
@@ -95,14 +113,14 @@ def _status(data, db, now):
             return out
         seen = int(stamp.timestamp() * 1000)
         version = report.get("bridge_version")
+        binding = report.get("binding")
         out.update(
             counts,
             checked_at=stamp.isoformat(),
             checked_ms=seen,
             fresh=0 <= now - seen <= 360_000,
             authorized=report.get("authorization") == "full",
-            default_writable=report.get("default_writable") is True,
-            bridge_version=version if version in (VERSION, "0.1.0") else None,
+            bridge_version=version if version in (VERSION, "0.2.0", "0.1.0") else None,
         )
         if not out["fresh"]:
             return out
@@ -110,17 +128,30 @@ def _status(data, db, now):
             out["reason"] = "upgrade_required"
         elif not out["authorized"]:
             out["reason"] = "unauthorized"
-        elif not out["default_writable"] or counts["writable_lists"] == 0:
-            out["reason"] = "no_writable_default"
+        elif (
+            report.get("social_writable") is not True
+            or not _valid_id(binding)
+            or counts["writable_lists"] == 0
+        ):
+            out["reason"] = "no_writable_social"
         elif report.get("write_enabled") is True and db is not None and (live := _active(db, now)):
-            busy = db.execute(
-                "SELECT 1 FROM requests WHERE status='pending' AND poll=?", (live["poll"],)
-            ).fetchone()
-            if busy or live["until_ms"] - now < 500:
+            if live["binding"] != binding:
+                out["reason"] = "no_writable_social"
+                return out
+            out["social_writable"] = True
+            busy = (
+                not claiming
+                and db.execute(
+                    "SELECT 1 FROM requests WHERE status='pending' AND poll=?", (live["poll"],)
+                ).fetchone()
+            )
+            # Leave a full second for a new handoff, while an already submitted
+            # request can still be claimed until the original poll expires.
+            if busy or (not claiming and live["until_ms"] - now < 1000):
                 out["reason"] = "busy"
             else:
-                out.update(ready=True, write_enabled=True, reason=None)
-    except (OSError, TypeError, KeyError, ValueError, OverflowError, RecursionError):
+                out.update(ready=True, write_enabled=True, reason=None, binding=binding)
+    except (OSError, TypeError, KeyError, ValueError, OverflowError, RecursionError, sqlite3.Error):
         pass
     return out
 
@@ -139,7 +170,13 @@ def _valid_id(value):
 
 
 def _result(status, request_id=None, **fields):
-    return {"request_id": request_id, "status": status, "created": status == "created", **fields}
+    return {
+        "request_id": request_id,
+        "status": status,
+        "created": status == "created",
+        "completed": status == "completed",
+        **fields,
+    }
 
 
 def _lookup(db, request_id):
@@ -174,48 +211,122 @@ def reminder_status(data: Path, request_id: str) -> dict:
         return _result("unknown", request_id)
 
 
-def create_reminder(data: Path, *, request_id: str, title: str, due_ms: int) -> dict:
+def _digest(op, binding, origin_id, due_ms, title):
+    payload = json.dumps([op, binding, origin_id, due_ms, title], separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).digest()
+
+
+def _created(db, origin_id):
+    return db.execute(
+        """SELECT * FROM requests WHERE request_id=? AND origin_id=request_id
+           AND op='create' AND status='created'""",
+        (origin_id,),
+    ).fetchone()
+
+
+def _blocked(db, origin_id, now):
+    # Dispatched remains reserved even if its response timed out. Never resubmit
+    # unless the Mac explicitly reported no change, or a poll expired unclaimed.
+    return db.execute(
+        """SELECT 1 FROM requests WHERE op='complete' AND origin_id=?
+           AND status IN ('pending','dispatched','completed','unknown')
+           AND (status!='pending' OR expires_ms>?)""",
+        (origin_id, now),
+    ).fetchone()
+
+
+def completion_target(data: Path, origin_id: str, *, title=None) -> dict | None:
+    """Inspect a verified Social creation without exposing the stored fingerprint."""
+    if not _valid_id(origin_id) or (title is not None and not isinstance(title, str)):
+        return None
+    try:
+        with _db(data) as db:
+            db.execute("BEGIN")
+            origin = _created(db, origin_id)
+            if not origin or not _valid_id(origin["binding"]) or _blocked(db, origin_id, _now()):
+                return None
+            binding, due = origin["binding"], origin["due_ms"]
+            if title is not None and not hmac.compare_digest(
+                origin["fingerprint"], _digest("create", binding, origin_id, due, title)
+            ):
+                return None
+            return {"origin_id": origin_id, "binding": binding, "due_ms": due}
+    except (OSError, sqlite3.Error):
+        return None
+
+
+def create_reminder(data: Path, *, request_id: str, title: str, due_ms: int, binding: str) -> dict:
     """Submit once AFTER confirmation of these exact arguments. No automatic retries."""
     if (
         not _valid_id(request_id)
+        or not _valid_id(binding)
         or type(due_ms) is not int
-        or not 0 < due_ms < 253402300800000
+        or not 0 < due_ms < 253402214399000
         or not isinstance(title, str)
         or not 1 <= len(title) <= 200
         or not title.strip()
         or not title.isprintable()
     ):
         return _result("invalid")
-    digest = hashlib.sha256(f"{due_ms}\n{title}".encode()).digest()
+    return _submit(data, request_id, "create", binding, request_id, title, due_ms)
+
+
+def complete_reminder(data: Path, *, request_id: str, origin_id: str, binding: str) -> dict:
+    """A checkmark is a separate approved operation against a single linked creation."""
+    if not all(map(_valid_id, (request_id, origin_id, binding))) or request_id == origin_id:
+        return _result("invalid")
+    return _submit(data, request_id, "complete", binding, origin_id, "", None)
+
+
+def _submit(data, request_id, op, binding, origin_id, title, due_ms):
     try:
         with _db(data, write=True) as db:
             now = _now()
+            if op == "complete":
+                origin = _created(db, origin_id)
+                if not origin or origin["binding"] != binding:
+                    return _result("invalid", request_id)
+                due_ms = origin["due_ms"]
+            digest = _digest(op, binding, origin_id, due_ms, title)
             existing = _lookup(db, request_id)
             if existing:
                 if not hmac.compare_digest(digest, existing["fingerprint"]):
                     return _result("conflict", request_id)
                 return _project(existing, now)
+            db.execute(
+                """UPDATE requests SET status='expired',title=NULL,updated_ms=?
+                   WHERE status='pending' AND expires_ms<=?""",
+                (now, now),
+            )
+            if op == "complete" and _blocked(db, origin_id, now):
+                return _result("conflict", request_id)
             info = _status(data, db, now)
-            live = _active(db, now) if info["ready"] and due_ms > now else None
-            state = "pending" if live else ("expired" if due_ms <= now else "unavailable")
+            expiry = now + DELIVERY_MS
+            if op == "create":
+                expiry = min(expiry, due_ms)
+            live = _active(db, now) if info["binding"] == binding and expiry > now else None
+            state = "pending" if live else ("expired" if expiry <= now else "unavailable")
             # Even a rejected request consumes its id. Restoring connectivity cannot enqueue it.
             db.execute(
-                """INSERT INTO requests(request_id,fingerprint,poll,title,due_ms,expires_ms,updated_ms,status)
-                          VALUES(?,?,?,?,?,?,?,?)""",
+                """INSERT INTO requests(request_id,fingerprint,poll,title,due_ms,expires_ms,
+                   updated_ms,status,op,binding,origin_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     request_id,
                     digest,
                     live["poll"] if live else None,
                     title if live else None,
                     due_ms,
-                    min(due_ms, now + DELIVERY_MS) if live else now,
+                    expiry if live else now,
                     now,
                     state,
+                    op,
+                    binding,
+                    origin_id,
                 ),
             )
             result = _project(_lookup(db, request_id), now)
             if state == "unavailable":
-                result["reason"] = info["reason"]
+                result["reason"] = info["reason"] or "binding_changed"
             return result
     except (OSError, sqlite3.Error):
         return _result("unknown", request_id)
@@ -244,12 +355,16 @@ def open_poll(data, report):
             report.get("bridge_version") != VERSION
             or report.get("authorization") != "full"
             or report.get("write_enabled") is not True
-            or report.get("default_writable") is not True
+            or report.get("social_writable") is not True
+            or not _valid_id(report.get("binding"))
             or report.get("writable_lists", 0) < 1
         ):
             return None
         poll = secrets.token_hex(16)
-        db.execute("INSERT INTO live VALUES(1,?,?)", (poll, now + POLL_MS))
+        db.execute(
+            "INSERT INTO live(singleton,poll,until_ms,binding) VALUES(1,?,?,?)",
+            (poll, now + POLL_MS, report["binding"]),
+        )
         return poll
 
 
@@ -273,8 +388,15 @@ def claim(data, poll):
         row = db.execute("SELECT * FROM requests WHERE poll=? AND status='pending'", (poll,)).fetchone()
         if not row:
             return None
+        status = _status(data, db, now, claiming=True)
         _expire(db, poll, now)
-        if now >= row["expires_ms"]:
+        if (
+            now >= row["expires_ms"]
+            or not status["ready"]
+            or status["binding"] != row["binding"]
+            or row["op"] not in ("create", "complete")
+            or not _valid_id(row["origin_id"])
+        ):
             return None
         delivery = secrets.token_hex(16)
         db.execute(
@@ -282,6 +404,9 @@ def claim(data, poll):
             (delivery, now, row["request_id"]),
         )
         return {
+            "op": row["op"],
+            "binding": row["binding"],
+            "origin_id": row["origin_id"],
             "request_id": row["request_id"],
             "delivery": delivery,
             "title": row["title"],
@@ -295,9 +420,12 @@ def receipt(data, delivery, result):
     if not _valid_id(delivery) or result not in RESULTS:
         return False
     with _db(data, write=True) as db:
-        row = db.execute("SELECT status FROM requests WHERE delivery=?", (delivery,)).fetchone()
+        row = db.execute("SELECT status,op FROM requests WHERE delivery=?", (delivery,)).fetchone()
         if not row or row["status"] != "dispatched":
             return bool(row and row["status"] == result)
+        expected = "completed" if row["op"] == "complete" else "created"
+        if result in ("created", "completed") and result != expected:
+            return False
         db.execute(
             "UPDATE requests SET status=?,updated_ms=? WHERE delivery=?", (result, _now(), delivery)
         )

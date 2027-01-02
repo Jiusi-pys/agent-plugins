@@ -116,7 +116,7 @@ class Handler(BaseHTTPRequestHandler):
         self._poll(legacy=True)
 
     def do_POST(self):
-        if not self._allowed() or self.headers.get("X-EventKit-Version") != actions.VERSION:
+        if not self._allowed() or self.headers.get_all("X-EventKit-Version") != [actions.VERSION]:
             self.send_error(403)
             return
         if self.path == "/v2/poll":
@@ -142,13 +142,19 @@ class Handler(BaseHTTPRequestHandler):
         try:
             status = validate(self.headers)
             if not legacy:
-                default = self.headers.get("X-EventKit-Default")
-                if default not in ("0", "1") or (default == "1" and not status["writable_lists"]):
+                values = self.headers.get_all("X-EventKit-Social", [])
+                if len(values) != 1 or "X-EventKit-Default" in self.headers:
+                    raise ValueError
+                binding = None if values[0] == "none" else values[0]
+                if binding is not None and (
+                    actions.ID.fullmatch(binding) is None or not status["writable_lists"]
+                ):
                     raise ValueError
                 status.update(
                     bridge_version=actions.VERSION,
-                    default_writable=default == "1",
-                    write_enabled=default == "1" and status["authorization"] == "full",
+                    binding=binding,
+                    social_writable=binding is not None,
+                    write_enabled=binding is not None and status["authorization"] == "full",
                 )
         except ValueError:
             self.send_error(400)

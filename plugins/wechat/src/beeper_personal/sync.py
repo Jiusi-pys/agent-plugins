@@ -9,9 +9,10 @@ from queue import Empty, Queue
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
-from .archive import NETWORKS, Archive, recent_cutoff
+from .archive import NETWORKS, Archive, delivered, recent_cutoff
 from .archive_api import PageNotReady
 from .beeper import BeeperError
+from .social_poll import Poll
 
 CATALOG_INTERVAL = 60
 HEAD_INTERVAL = 300
@@ -69,6 +70,7 @@ class Sync:
         self.force_heads = True
         self.ws = "offline"
         self.store.meta(ws=self.ws, heartbeat=self.store.now())
+        self.poll = Poll(store.db) if inbox and "WeChat" in self.allowed else None
 
     def refresh(self):
         now = self.store.now()
@@ -77,6 +79,8 @@ class Sync:
             accounts = self.api.accounts()
         except BeeperError:
             self.store.meta(last_error="accounts_unavailable")
+            if self.poll:
+                self.poll.reset()
             self.refresh_at = now + 15
             return
         keys = {}
@@ -120,10 +124,14 @@ class Sync:
                 self.store.delete(targets[0], self.deletions.pop(cid))
         self.force_heads = False
         self.store.meta(last_error="catalog" if had_error else "")
+        if self.poll and had_error:
+            self.poll.reset()
 
     def event(self, event):
         kind = event.get("type")
         if kind in ("offline", "subscriptions.updated"):
+            if self.poll:
+                self.poll.reset()
             self.ws = "offline" if kind == "offline" else "online"
             self.store.meta(ws=self.ws)
             if self.ws == "online":
@@ -147,6 +155,9 @@ class Sync:
                 self.deletions.setdefault(cid, set()).update(event.get("ids") or [])
                 if len(self.deletions) > 256:
                     self.deletions.popitem(last=False)
+        if self.poll:
+            for key in targets:
+                self.poll.invalidate(key, (event.get("ids") or []) if kind == "message.upserted" else ())
         if len(targets) != 1 or kind.startswith("chat."):
             # Re-list chats for moves, unknown chats, ambiguous IDs or removed accounts.
             self.refresh_at = min(self.refresh_at, self.store.now() + 5)
@@ -178,6 +189,16 @@ class Sync:
                 row = self.api.lookup(key[1], mid)
                 if row:
                     self.store.upsert(key, [row])
+                    # A known edit can lie outside the head. Do not clear the durable hint
+                    # until the exact ID has been verified (or definitively failed to send).
+                    status = row.get("sendStatus")
+                    final = (
+                        delivered(row)
+                        or row.get("isFailed")
+                        or (isinstance(status, dict) and status.get("status") == "FAIL_PERMANENT")
+                    )
+                    if self.poll and final and self.poll.resolved(key, mid):
+                        self.front[key] = None
             except BeeperError:
                 self.store.error(key, "lookup_failed")
 
@@ -191,12 +212,17 @@ class Sync:
         for key, (due, _) in list(self.retries.items()):
             if now >= due:
                 self.front[key] = None
-        if self.edits and (self.lookup_turn or not self.front):
+        # Prioritize scheduled polls even if an earlier inbound is waiting on the model.
+        urgent = self.poll.next_key(self, now) if self.poll else None
+        if urgent:
+            self.front[urgent] = None
+            self.front.move_to_end(urgent, last=False)
+        if not urgent and self.edits and (self.lookup_turn or not self.front):
             self.lookup_turn = False
             self.lookup()
             return True
         self.lookup_turn = True
-        if self.inbox and self.inbox.advance(self):
+        if not urgent and self.inbox and self.inbox.advance(self):
             return True
         if not self.front:
             return False
@@ -210,11 +236,22 @@ class Sync:
         try:
             # Recheck the first page once a multi-page catch-up completes. Notifications
             # may have arrived while processing the older continuation.
+            tracking = self.poll and self.poll.start(key, now)
+            if tracking and not self.poll.verify_deadline(self.api, key, now):
+                self.refresh_at = 0
+                self.retries.pop(key, None)
+                return True
             before = self.store.chat(key)
             if self.store.page(self.api, key, since=recent_cutoff(now)) or (
-                before and before["catchup"] and before["head"] != self.store.chat(key)["head"]
+                before
+                and before["catchup"]
+                and (tracking or before["head"] != self.store.chat(key)["head"])
             ):
                 self.front[key] = None
+                if tracking:
+                    self.poll.ready[key] = None
+            elif tracking:
+                self.poll.finish(self, key)
             self.retries.pop(key, None)
         except PageNotReady:
             delay = (2, 5, 15, 30, 60)[min(attempts, 4)]

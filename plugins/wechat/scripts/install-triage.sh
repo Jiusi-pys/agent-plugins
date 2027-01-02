@@ -10,6 +10,7 @@ grep -Fxq WeChat "$HOME/.config/beeper-personal/networks"
 dir="$HOME/.config/systemd/user"
 p="$HOME/.hermes/profiles/social/scripts"
 test -r "$p/social_analyze.py"
+test -r "$p/social_extract.py"
 env -i HOME="$HOME" LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin SOCIAL_REPORT_ENABLED=1 /usr/bin/python3 -IB "$p/social_report.py" --health
 mkdir -p "$dir"
 cat >"$dir/beeper-personal-social-triage.service" <<EOF
@@ -32,7 +33,9 @@ TimeoutStopSec=15
 [Install]
 WantedBy=default.target
 EOF
+sed -e 's/social-triage/social-context/g' -e 's/^Description=.*/Description=WeChat conversation analysis and local simulation/' \
+  "$dir/beeper-personal-social-triage.service" > "$dir/beeper-personal-social-context.service"
 systemctl --user daemon-reload
-systemctl --user enable beeper-personal-social-triage.service
+systemctl --user enable beeper-personal-social-{triage,context}.service
 scripts/run.sh social-enable
-systemctl --user restart beeper-personal-social-triage.service
+systemctl --user restart beeper-personal-social-{triage,context}.service

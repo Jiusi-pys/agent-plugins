@@ -52,6 +52,14 @@ async def check():
             "merchant": "excluded",
             "stranger": "excluded",
         }
+        lifecycle = rules["lifecycle"]
+        if (
+            lifecycle["automatic_writes"]
+            or lifecycle["mode"] != "simulation"
+            or lifecycle["poll"]["interval_seconds"] != 30
+        ):
+            raise RuntimeError("Unexpected lifecycle policy")
+        print("Context worker alive:", lifecycle.get("worker_alive"), "simulation only")
         policy = rules["inbox_policy"]
         if (
             policy["relation_modes"] != modes

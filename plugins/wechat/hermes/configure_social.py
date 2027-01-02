@@ -124,6 +124,7 @@ def main():
         p / "workspace/AGENTS.md": (here / "profile/AGENTS.md").read_bytes(),
         p / "scripts/social_report.py": (here / "profile/social_report.py").read_bytes(),
         p / "scripts/social_analyze.py": (here / "profile/social_analyze.py").read_bytes(),
+        p / "scripts/social_extract.py": (here / "profile/social_extract.py").read_bytes(),
         p / "scripts/social_ops.py": (here / "profile/social_ops.py").read_bytes(),
         p / "scripts/setup_telegram.py": (here / "setup_telegram.py").read_bytes(),
     }

@@ -5,11 +5,11 @@
 <key>CFBundleIdentifier</key><string>local.jiusi.wechat-eventkit</string>
 <key>CFBundleName</key><string>微信跟进桥</string>
 <key>CFBundleDisplayName</key><string>微信跟进桥</string>
-<key>CFBundleVersion</key><string>2</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
-<key>NSRemindersFullAccessUsageDescription</key><string>核对提醒清单数量，并在默认清单中创建和核验你逐条确认的提醒。不会更改或删除已有提醒。</string>
-<key>NSLocalNetworkUsageDescription</key><string>通过私网交换授权状态和清单数量，接收你刚确认的单次提醒并返回创建结果。</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>按你的授权绑定或建立 iCloud「社交」清单，仅在其中创建、核验和勾选本桥管理的提醒。</string>
+<key>NSLocalNetworkUsageDescription</key><string>通过私网交换授权状态、清单统计及随机绑定标记，接收已确认的单次指令并返回处理结果。</string>
 </dict></plist>

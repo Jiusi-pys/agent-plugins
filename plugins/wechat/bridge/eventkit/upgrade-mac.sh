@@ -19,7 +19,7 @@ for bundle in "$new" "$app"; do
   codesign --verify --strict "$bundle"
   test "$(plutil -extract CFBundleIdentifier raw "$bundle/Contents/Info.plist")" = "$label"
 done
-test "$(plutil -extract CFBundleShortVersionString raw "$new/Contents/Info.plist")" = 0.2.0
+test "$(plutil -extract CFBundleShortVersionString raw "$new/Contents/Info.plist")" = 0.3.0
 stage=$(mktemp -d "$HOME/Applications/.wechat-upgrade.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 ditto "$new" "$stage/current.app"
@@ -47,4 +47,4 @@ if ! mv "$stage/current.app" "$app" || ! codesign --verify --strict "$app" || ! 
   /usr/bin/open -g "$app"
   exit 1
 fi
-printf 'Started EventKit 0.2.0. Verify authorization in the menu bar. Backup: %s\n' "$backup"
+printf 'Started EventKit 0.3.0. Verify authorization and social_bound. Backup: %s\n' "$backup"

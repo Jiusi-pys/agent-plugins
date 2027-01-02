@@ -455,10 +455,19 @@ def register_management(mcp, path, *, writable):
 
     @mcp.tool(annotations=READ)
     def list_wechat_rules(person_id: Person | None = None) -> dict[str, Any]:
-        """查询 inbox_policy、平级关系、互斥与合并规则和事件模板。可指定 person_id 核对生效范围。"""
+        """查询 inbox_policy、平级关系、事件模板和 lifecycle 轮询状态。可指定 person_id 核对事件、计时与个人模拟授权。"""
         with _connection(path) as db:
+            from .social_lifecycle import overview
+
             catalog = board.relationships(db)
             result = {
+                "lifecycle": overview(db, person_id, limit=10)
+                if person_id
+                else {
+                    k: v
+                    for k, v in overview(db, limit=1).items()
+                    if k not in ("events", "windows", "effects", "rules")
+                },
                 "tags": catalog["tags"],
                 "events": catalog["events"],
                 "relation_tags": list(board.RELATIONS),

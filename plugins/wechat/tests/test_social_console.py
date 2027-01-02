@@ -147,7 +147,7 @@ def test_expired_request_and_identical_concurrent_accept(ctx, browser):
 
 def test_reminder_requires_owner_and_live_receipt(ctx, browser, monkeypatch):
     calls = []
-    monkeypatch.setattr(approvals, "apple_status", lambda *_: {"ready": True})
+    monkeypatch.setattr(approvals, "apple_status", lambda *_: {"ready": True, "binding": "c" * 32})
 
     def submit(*args, **kwargs):
         calls.append(kwargs)
@@ -201,3 +201,134 @@ def test_combined_relationships_unique_paths(ctx, browser):
     flows = view["flows"]
     assert len(flows) == len({(f["event_id"], f["action_id"]) for f in flows}) == 9
     assert sum(f["action_id"] == "task.plan" for f in flows) == 1
+
+
+def test_social_list_approval_and_separate_completion(ctx, browser, monkeypatch):
+    from datetime import UTC, datetime
+
+    from beeper_personal import apple_actions as apple
+
+    monkeypatch.setattr(apple, "_now", lambda: ctx.now)
+    report = {
+        "bridge_version": apple.VERSION,
+        "checked_at": datetime.fromtimestamp(ctx.now / 1000, UTC).isoformat(),
+        "authorization": "full",
+        "accessible_lists": 2,
+        "writable_lists": 2,
+        "icloud_lists": 2,
+        "write_enabled": True,
+        "social_writable": True,
+        "binding": "b" * 32,
+    }
+
+    def stage(payload):
+        return browser.post("/api/preview", json=payload)
+
+    def approve(draft):
+        return browser.post("/api/decide", json={"request_id": draft["request_id"], "approve": True})
+
+    info = {"op": "reminder", "title": "待回复 · 测试", "due_ms": ctx.now + 90000}
+    assert stage(info).status_code == 400
+    poll = apple.open_poll(ctx.data, report)
+    assert "binding" not in browser.get("/api/view").json()["apple"]
+    draft = stage(info).json()
+    assert draft["preview"]["target_list"] == "社交" and report["binding"] not in str(draft)
+    assert not apple.claim(ctx.data, poll)
+    assert approve(draft).json()["state"] == "issued"
+    create = apple.claim(ctx.data, poll)
+    assert create["op"] == "create" and create["binding"] == report["binding"]
+    assert apple.receipt(ctx.data, create["delivery"], "created")
+    poll = apple.open_poll(ctx.data, report)
+    complete = {"op": "complete_reminder", "origin_id": draft["request_id"], "title": info["title"]}
+    assert stage({**complete, "title": "另一条"}).status_code == 400
+    assert stage({**complete, "origin_id": "f" * 32}).status_code == 400
+    assert stage({**complete, "binding": "a" * 32}).status_code == 400
+    finish = stage(complete).json()
+    assert (
+        finish["preview"]["target_list"] == "社交"
+        and finish["preview"]["time"] == draft["preview"]["time"]
+    )
+    assert not apple.claim(ctx.data, poll)
+    assert approve(finish).json()["state"] == "issued"
+    action = apple.claim(ctx.data, poll)
+    assert (
+        action["op"] == "complete" and action["origin_id"] == draft["request_id"] and not action["title"]
+    )
+    assert not apple.receipt(ctx.data, action["delivery"], "created")
+    assert apple.receipt(ctx.data, action["delivery"], "completed")
+    assert approvals.inspect(ctx.data, finish["request_id"])["state"] == "completed"
+    poll = apple.open_poll(ctx.data, report)
+    assert stage(complete).status_code == 400
+    assert report["binding"] not in browser.get("/api/control").text
+    draft = stage(info).json()
+    poll = apple.open_poll(ctx.data, {**report, "binding": "a" * 32})
+    assert approve(draft).status_code == 400
+    assert not apple.claim(ctx.data, poll)
+
+
+@pytest.mark.parametrize("case", ["handover", "changed", "expired", "offline"])
+def test_approval_during_apple_poll_handover(ctx, browser, monkeypatch, case):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from beeper_personal import apple_actions as apple
+
+    clock = [ctx.now]
+    monkeypatch.setattr(apple, "_now", lambda: clock[0])
+    monkeypatch.setattr(approvals, "now_ms", lambda: clock[0])
+    report = {
+        "bridge_version": apple.VERSION,
+        "checked_at": datetime.fromtimestamp(ctx.now / 1000, UTC).isoformat(),
+        "authorization": "full",
+        "accessible_lists": 2,
+        "writable_lists": 2,
+        "icloud_lists": 2,
+        "write_enabled": True,
+        "social_writable": True,
+        "binding": "b" * 32,
+    }
+    poll = apple.open_poll(ctx.data, report)
+    create = approvals.stage(
+        ctx.data, {"op": "reminder", "title": "单条提醒", "due_ms": ctx.now + 60000}, "test"
+    )
+    uid = create["request_id"]
+    assert approvals.decide(ctx.data, uid, True)["state"] == "issued"
+    command = apple.claim(ctx.data, poll)
+    assert apple.receipt(ctx.data, command["delivery"], "created")
+    first = apple.open_poll(ctx.data, report)
+    draft = approvals.stage(
+        ctx.data, {"op": "complete_reminder", "origin_id": uid, "title": "单条提醒"}, "test"
+    )
+    clock[0] += apple.POLL_MS - 200
+    assert apple.apple_status(ctx.data)["reason"] == "busy"
+    next_poll = []
+
+    def handover(sec):
+        clock[0] += int(sec * 1000)
+        if clock[0] < ctx.now + apple.POLL_MS + 100 or next_poll or case == "offline":
+            return
+        if case == "expired":
+            clock[0] = draft["expires_ms"]
+        next_poll.append(
+            apple.open_poll(
+                ctx.data, {**report, "binding": "d" * 32 if case == "changed" else report["binding"]}
+            )
+        )
+
+    monkeypatch.setattr(
+        approvals, "time", SimpleNamespace(sleep=handover, monotonic=lambda: clock[0] / 1000)
+    )
+    confirm = {"request_id": draft["request_id"], "approve": True}
+    outcome = browser.post("/api/decide", json=confirm)
+    assert not apple.claim(ctx.data, first)
+    if case == "handover":
+        assert outcome.json()["state"] == "issued"
+        item = apple.claim(ctx.data, next_poll[0])
+        assert item["op"] == "complete" and item["origin_id"] == uid
+        assert not apple.claim(ctx.data, next_poll[0])
+        assert apple.receipt(ctx.data, item["delivery"], "completed")
+    else:
+        assert outcome.status_code == 400
+        assert apple.reminder_status(ctx.data, draft["request_id"])["status"] == "not_found"
+        assert approvals.inspect(ctx.data, draft["request_id"])["result"]["reason"]
+    assert browser.post("/api/decide", json=confirm).status_code == 400

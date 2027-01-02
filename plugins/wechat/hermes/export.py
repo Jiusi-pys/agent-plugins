@@ -27,6 +27,10 @@ def files():
         "archive_schema.py",
         "followups.py",
         "social_triage.py",
+        "social_context.py",
+        "social_lifecycle.py",
+        "social_grants.py",
+        "social_poll.py",
         "wechat_listener.py",
         "migration.py",
     ):

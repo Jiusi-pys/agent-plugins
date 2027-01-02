@@ -23,7 +23,14 @@ spec = importlib.util.spec_from_file_location(
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 NOW = 1900000000000
-REQUEST = {"request_id": "a" * 32, "title": "仅用于模拟的标题", "due_ms": NOW + 3600000}
+BINDING = "c" * 32
+REQUEST = {
+    "request_id": "a" * 32,
+    "title": "仅用于模拟的标题",
+    "due_ms": NOW + 3600000,
+    "binding": BINDING,
+}
+COMPLETE = {"request_id": "b" * 32, "origin_id": REQUEST["request_id"], "binding": BINDING}
 
 
 def report(**fields):
@@ -34,7 +41,8 @@ def report(**fields):
         "accessible_lists": 3,
         "writable_lists": 2,
         "icloud_lists": 1,
-        "default_writable": True,
+        "social_writable": True,
+        "binding": BINDING,
         "write_enabled": True,
         **fields,
     }
@@ -55,8 +63,13 @@ def check(data):
     "overrides,reason",
     [
         ({"bridge_version": "0.1.0", "write_enabled": False}, "upgrade_required"),
+        ({"bridge_version": "0.2.0", "default_writable": True}, "upgrade_required"),
         ({"authorization": "denied", "write_enabled": False}, "unauthorized"),
-        ({"default_writable": False}, "no_writable_default"),
+        ({"social_writable": False}, "no_writable_social"),
+        ({"binding": None}, "no_writable_social"),
+        ({"binding": "none"}, "no_writable_social"),
+        ({"binding": "C" * 32}, "no_writable_social"),
+        ({"writable_lists": 0}, "no_writable_social"),
         ({"checked_at": "2000-01-01T00:00:00+00:00"}, "offline"),
         ({"write_enabled": False}, "offline"),
     ],
@@ -67,6 +80,7 @@ def test_read_only_never_replays(tmp_path, clock, overrides, reason):
     assert not list(tmp_path.iterdir())
     apple.open_poll(tmp_path, report(**overrides))
     assert apple.apple_status(tmp_path)["reason"] == reason
+    assert apple.apple_status(tmp_path)["binding"] is None
     assert apple.create_reminder(tmp_path, **REQUEST)["status"] == "unavailable"
     next_poll = apple.open_poll(tmp_path, report())
     assert apple.create_reminder(tmp_path, **REQUEST)["status"] == "unavailable"
@@ -77,21 +91,26 @@ def test_read_only_never_replays(tmp_path, clock, overrides, reason):
 def test_lost_response_no_replay_and_late_receipt(tmp_path, clock):
     poll = apple.open_poll(tmp_path, report())
     assert apple.apple_status(tmp_path)["ready"]
+    assert apple.apple_status(tmp_path)["social_writable"]
+    assert apple.apple_status(tmp_path)["binding"] == BINDING
     with ThreadPoolExecutor(max_workers=5) as pool:
         results = list(pool.map(lambda _: apple.create_reminder(tmp_path, **REQUEST), range(5)))
     assert {r["status"] for r in results} == {"pending"}
     assert not any(r["created"] for r in results)
     assert not apple.apple_status(tmp_path)["ready"]
+    assert apple.apple_status(tmp_path)["binding"] is None
     assert apple.create_reminder(tmp_path, **{**REQUEST, "title": "other"})["status"] == "conflict"
     with ThreadPoolExecutor(max_workers=4) as pool:
         deliveries = list(filter(None, pool.map(lambda _: apple.claim(tmp_path, poll), range(4))))
     assert len(deliveries) == 1
     item = deliveries[0]
     assert {k: item[k] for k in REQUEST} == REQUEST
+    assert item["op"] == "create" and item["origin_id"] == REQUEST["request_id"]
     assert check(tmp_path)["status"] == "dispatched"
     assert "delivery" not in check(tmp_path) and "title" not in check(tmp_path)
     assert not apple.receipt(tmp_path, item["request_id"], "created")
     assert not apple.receipt(tmp_path, item["delivery"], "other")
+    assert not apple.receipt(tmp_path, item["delivery"], "completed")
     clock[0] += apple.DELIVERY_MS + apple.RECEIPT_MS + 1
     assert check(tmp_path)["status"] == "unknown"
     next_poll = apple.open_poll(tmp_path, report())
@@ -132,7 +151,11 @@ def test_disconnected_expired_or_invalid_submission(tmp_path, clock):
         {"title": "a\nb"},
         {"title": "a" * 201},
         {"due_ms": True},
+        {"due_ms": 253402214399000},
         {"request_id": "invalid"},
+        {"binding": "none"},
+        {"binding": "f" * 33},
+        {"binding": None},
     ):
         assert apple.create_reminder(tmp_path, **{**REQUEST, **args})["status"] == "invalid"
     assert not list(tmp_path.iterdir())
@@ -146,6 +169,147 @@ def test_disconnected_expired_or_invalid_submission(tmp_path, clock):
     clock[0] += apple.POLL_MS
     assert not apple.apple_status(tmp_path)["ready"]
     assert apple.apple_status(tmp_path)["fresh"]
+
+
+def test_binding_must_match_at_preview_submission_and_dispatch(tmp_path, clock):
+    changed = "d" * 32
+    apple.open_poll(tmp_path, report())
+    assert apple.apple_status(tmp_path)["binding"] == BINDING
+    poll = apple.open_poll(tmp_path, report(binding=changed))
+    result = apple.create_reminder(tmp_path, **REQUEST)
+    assert result["status"] == "unavailable" and result["reason"] == "binding_changed"
+    assert not apple.claim(tmp_path, poll)
+    assert apple.create_reminder(tmp_path, **{**REQUEST, "binding": changed})["status"] == "conflict"
+    job = {**REQUEST, "request_id": "e" * 32, "binding": changed}
+    assert apple.create_reminder(tmp_path, **job)["status"] == "pending"
+    (tmp_path / "eventkit/status.json").write_text(json.dumps(report()))
+    assert apple.apple_status(tmp_path)["binding"] is None
+    assert not apple.claim(tmp_path, poll)
+    assert apple.reminder_status(tmp_path, job["request_id"])["status"] == "expired"
+
+
+def _create(data):
+    poll = apple.open_poll(data, report())
+    assert apple.create_reminder(data, **REQUEST)["status"] == "pending"
+    assert apple.completion_target(data, COMPLETE["origin_id"]) is None
+    item = apple.claim(data, poll)
+    assert apple.completion_target(data, COMPLETE["origin_id"]) is None
+    assert apple.complete_reminder(data, **COMPLETE)["status"] == "invalid"
+    assert apple.receipt(data, item["delivery"], "created")
+
+
+def test_complete_after_due_once_and_no_title_storage(tmp_path, clock):
+    origin = COMPLETE["origin_id"]
+    assert apple.completion_target(tmp_path, origin) is None
+    _create(tmp_path)
+    target = {"origin_id": origin, "binding": BINDING, "due_ms": REQUEST["due_ms"]}
+    assert apple.completion_target(tmp_path, origin) == target
+    assert apple.completion_target(tmp_path, origin, title=REQUEST["title"]) == target
+    for title in ("", REQUEST["title"] + " ", "other", 1):
+        assert apple.completion_target(tmp_path, origin, title=title) is None
+    for diff in ({"origin_id": origin[:31]}, {"request_id": origin}, {"binding": "d" * 32}):
+        assert apple.complete_reminder(tmp_path, **{**COMPLETE, **diff})["status"] == "invalid"
+    clock[0] = REQUEST["due_ms"] + 60_000
+    now = datetime.fromtimestamp(clock[0] / 1000, UTC).isoformat()
+    poll = apple.open_poll(tmp_path, report(checked_at=now))
+    other = {**COMPLETE, "request_id": "f" * 32}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda r: apple.complete_reminder(tmp_path, **r), [COMPLETE, other]))
+    assert sorted(o["status"] for o in outcomes) == ["conflict", "pending"]
+    assert apple.completion_target(tmp_path, origin) is None
+    item = apple.claim(tmp_path, poll)
+    approved = {**COMPLETE, "request_id": item["request_id"]}
+    assert item == {
+        **approved,
+        "title": "",
+        "op": "complete",
+        "due_ms": REQUEST["due_ms"],
+        "delivery": item["delivery"],
+        "expires_ms": clock[0] + apple.DELIVERY_MS,
+    }
+    assert not apple.receipt(tmp_path, item["delivery"], "created")
+    assert apple.receipt(tmp_path, item["delivery"], "completed")
+    assert apple.receipt(tmp_path, item["delivery"], "completed")
+    result = apple.reminder_status(tmp_path, approved["request_id"])
+    assert result["completed"] and not result["created"]
+    assert apple.complete_reminder(tmp_path, **approved) == result
+    assert apple.completion_target(tmp_path, origin) is None
+    assert check(tmp_path)["status"] == "created"
+    poll = apple.open_poll(tmp_path, report(checked_at=now))
+    retry = {**COMPLETE, "request_id": "e" * 32}
+    assert apple.complete_reminder(tmp_path, **retry)["status"] == "conflict"
+    assert not apple.claim(tmp_path, poll)
+    assert REQUEST["title"].encode() not in apple._path(tmp_path).read_bytes()
+
+
+@pytest.mark.parametrize("end", ["timeout", "unknown", "failed", "expired", "unclaimed"])
+def test_completion_no_automatic_retry_and_lost_receipt(tmp_path, clock, end):
+    _create(tmp_path)
+    poll = apple.open_poll(tmp_path, report())
+    assert apple.complete_reminder(tmp_path, **COMPLETE)["status"] == "pending"
+    if end == "unclaimed":
+        apple.close_poll(tmp_path, poll)
+    else:
+        item = apple.claim(tmp_path, poll)
+        if end == "timeout":
+            clock[0] += apple.DELIVERY_MS + apple.RECEIPT_MS
+        else:
+            assert apple.receipt(tmp_path, item["delivery"], end)
+    poll = apple.open_poll(tmp_path, report())
+    again = apple.complete_reminder(tmp_path, **COMPLETE)
+    assert again["status"] == {"unclaimed": "expired", "timeout": "unknown"}.get(end, end)
+    assert not apple.claim(tmp_path, poll)
+    blocked = end in ("timeout", "unknown")
+    assert bool(apple.completion_target(tmp_path, COMPLETE["origin_id"])) != blocked
+    retry = {**COMPLETE, "request_id": "e" * 32}
+    assert apple.complete_reminder(tmp_path, **retry)["status"] == ("conflict" if blocked else "pending")
+    if end == "timeout":
+        assert apple.receipt(tmp_path, item["delivery"], "completed")
+        assert apple.reminder_status(tmp_path, COMPLETE["request_id"])["completed"]
+        assert not apple.claim(tmp_path, poll)
+
+
+def test_completion_cannot_follow_rebound_list(tmp_path, clock):
+    _create(tmp_path)
+    poll = apple.open_poll(tmp_path, report(binding="d" * 32))
+    assert apple.complete_reminder(tmp_path, **COMPLETE)["status"] == "unavailable"
+    assert not apple.claim(tmp_path, poll)
+    poll = apple.open_poll(tmp_path, report())
+    assert apple.complete_reminder(tmp_path, **COMPLETE)["status"] == "unavailable"
+    assert not apple.claim(tmp_path, poll)
+
+
+def test_migrate_old_default_list_receipt_without_retargeting(tmp_path, clock):
+    path = apple._path(tmp_path)
+    path.parent.mkdir()
+    with closing(sqlite3.connect(path)) as db, db:
+        db.executescript("""
+          CREATE TABLE live(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                            poll TEXT NOT NULL, until_ms INTEGER NOT NULL);
+          CREATE TABLE requests(
+            request_id TEXT PRIMARY KEY, fingerprint BLOB NOT NULL, poll TEXT,
+            title TEXT, due_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
+            updated_ms INTEGER NOT NULL, status TEXT NOT NULL, delivery TEXT UNIQUE,
+            CHECK((status='pending')=(title IS NOT NULL)));
+          CREATE UNIQUE INDEX active_poll ON requests(poll) WHERE status='pending';
+        """)
+        db.execute("INSERT INTO live VALUES(1,'old',?)", (NOW + 10000,))
+        db.executemany(
+            "INSERT INTO requests VALUES(?,X'00','old',?,?,?,?,?,NULL)",
+            [
+                (COMPLETE["origin_id"], None, NOW, NOW, NOW, "created"),
+                ("d" * 32, "legacy", NOW + 1000, NOW + 1000, NOW, "pending"),
+            ],
+        )
+    assert check(tmp_path)["created"]
+    assert apple.completion_target(tmp_path, COMPLETE["origin_id"]) is None
+    poll = apple.open_poll(tmp_path, report())
+    assert apple.reminder_status(tmp_path, "d" * 32)["status"] == "expired"
+    assert check(tmp_path)["created"]
+    assert apple.completion_target(tmp_path, COMPLETE["origin_id"]) is None
+    assert apple.complete_reminder(tmp_path, **COMPLETE)["status"] == "invalid"
+    assert not apple.claim(tmp_path, poll)
+    assert apple.create_reminder(tmp_path, **{**REQUEST, "request_id": "e" * 32})["status"] == "pending"
 
 
 def test_loopback_tls_poll_receipt_and_legacy_preview(tmp_path):
@@ -205,12 +369,20 @@ def test_loopback_tls_poll_receipt_and_legacy_preview(tmp_path):
             "X-EventKit-Lists": "2",
             "X-EventKit-Writable": "1",
             "X-EventKit-iCloud": "1",
-            "X-EventKit-Default": "1",
+            "X-EventKit-Social": BINDING,
         }
         try:
             assert request("/v2/poll", **{**h, "Authorization": "Bearer invalid"})[0] == 403
             assert request("/v2/create", **h)[0] == 403
             assert request("/v2/poll", **{**h, "X-EventKit-Version": "0.1.0"})[0] == 403
+            assert request("/v2/poll", **{**h, "X-EventKit-Version": "0.2.0"})[0] == 403
+            assert request("/v2/poll", **{**h, "X-EventKit-Default": "1"})[0] == 400
+            assert request("/v2/poll", **{**h, "X-EventKit-Writable": "0"})[0] == 400
+            for bad in ("", "bad", "1", "F" * 32, BINDING + "0"):
+                assert request("/v2/poll", **{**h, "X-EventKit-Social": bad})[0] == 400
+            code, body = request("/v2/poll", **{**h, "X-EventKit-Social": "none"})
+            assert code == 200 and "action" not in json.loads(body)
+            assert apple.apple_status(tmp_path)["reason"] == "no_writable_social"
             code, body = request("/v1/preview", **h)
             assert code == 200 and "action" not in json.loads(body)
             assert not apple.apple_status(tmp_path)["write_enabled"]
@@ -230,6 +402,20 @@ def test_loopback_tls_poll_receipt_and_legacy_preview(tmp_path):
             assert request("/v2/receipt", **{**headers, "Authorization": "invalid"})[0] == 403
             assert request("/v2/receipt", **headers)[0] == 200
             assert check(tmp_path)["status"] == "created"
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = pool.submit(request, "/v2/poll", **h)
+                for _ in range(150):
+                    if apple.apple_status(tmp_path)["ready"]:
+                        break
+                    time.sleep(0.01)
+                assert apple.complete_reminder(tmp_path, **COMPLETE)["status"] == "pending"
+                code, body = pending.result()
+            item = json.loads(body)["action"]
+            assert code == 200 and item["op"] == "complete"
+            assert item["binding"] == BINDING and item["origin_id"] == REQUEST["request_id"]
+            headers = {"X-EventKit-Delivery": item["delivery"], "X-EventKit-Result": "completed"}
+            assert request("/v2/receipt", **headers)[0] == 200
+            assert apple.reminder_status(tmp_path, COMPLETE["request_id"])["completed"]
             assert not (tmp_path / "archive.sqlite3").exists()
             assert REQUEST["title"] not in (tmp_path / "eventkit/status.json").read_text()
         finally:

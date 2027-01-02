@@ -424,10 +424,10 @@ function renderHealth() {
   if (ek) {
     const state=!ek.fresh?'等待复联':ek.authorized?'已授权':'待授权';
     const label=ek.fresh && ek.authorized?'green':'amber';
-    const detail=ek.authorized?'识别到 '+ek.icloud_lists+' 个 iCloud 清单':'请在 Mac 上核对提醒事项权限';
+    const detail=ek.authorized?(ek.social_writable?'「社交」清单可写':'等待「社交」清单绑定'):'请在 Mac 上核对提醒事项权限';
     bridge.replaceChildren(box('head row spread',el('h3','','Apple 提醒事项'),pill(state,label)),
       box('pad',el('div','',detail),small('上次连接 '+date(ek.checked_ms,true)),
-        el('p','small',ek.ready?'可在私网控制页逐条批准真实提醒':'本地模拟继续运行 · 等待桥接就绪')));
+        el('p','small',ek.ready?'仅通过私网控制页逐条批准创建或勾选':'本地模拟继续运行 · 等待桥接就绪')));
   }
   const msgs=[];
   if (!h.online) msgs.push('同步尚未就绪，请核对最新聊天后再处理事项。');

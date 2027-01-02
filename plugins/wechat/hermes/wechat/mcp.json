@@ -9,7 +9,7 @@
         "exec \"$HOME/projects/beeper-personal/scripts/run.sh\" stdio-social"
       ],
       "env": {
-        "WECHAT_SOCIAL_REVISION": "6999effe0de7cd75"
+        "WECHAT_SOCIAL_REVISION": "b7d0ac0d8cf57589"
       }
     }
   }

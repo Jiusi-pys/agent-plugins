@@ -17,12 +17,28 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
 from . import social_approval as approvals
+from . import social_grants as grants
 from .dashboard import query_board
+from .followup_store import connect, milliseconds
 from .social_actions import social_tick
 from .social_view import project
+from .wechat_listener import transaction
 
 PORT = 8766
-PAGES = ("/", "/users", "/events", "/actions", "/hooks", "/decisions", "/capabilities", "/control")
+PAGES = (
+    "/",
+    "/users",
+    "/events",
+    "/actions",
+    "/hooks",
+    "/decisions",
+    "/lifecycle",
+    "/capabilities",
+    "/control",
+)
+GRANT_POST = ("grant-preview", "grant-approve", "grant-revoke")
+POST_ROUTES = ("preview", "decide", "board-change", *GRANT_POST)
+GET_ROUTES = ("view", "control", "board-state", "board-item", "board-messages", "lifecycle")
 HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -105,6 +121,34 @@ def create_app(data, host, port=PORT):
                 if route == "board-change":
                     raise
                 raise ValueError("记录或查询条件无效") from exc
+        if route == "lifecycle":
+            from . import social_lifecycle
+
+            with connect(data / "archive.sqlite3") as db:
+                return {
+                    **social_lifecycle.overview(db),
+                    **grants.overview(db, milliseconds()),
+                    "csrf": csrf,
+                }
+        if route in GRANT_POST and isinstance(payload, dict):
+            with connect(data / "archive.sqlite3", write=True) as db, transaction(db):
+                grants.ensure(db)
+                now = milliseconds()
+                if route == "grant-preview":
+                    return grants.preview(db, payload, now)
+                if (
+                    route == "grant-approve"
+                    and set(payload) == {"token", "approve"}
+                    and payload["approve"] is True
+                ):
+                    return grants.approve(db, payload["token"], now)
+                if (
+                    route == "grant-revoke"
+                    and set(payload) == {"id", "revoke"}
+                    and payload["revoke"] is True
+                ):
+                    return grants.revoke(db, payload["id"], now)
+                raise ValueError("需明确批准预览或撤销指定授权")
         if route == "view":
             return {
                 **project(data),
@@ -137,16 +181,7 @@ def create_app(data, host, port=PORT):
                 pages[req.url.path].replace("__NONCE__", nonce),
                 headers={**HEADERS, "Content-Security-Policy": csp},
             )
-        if route not in (
-            "view",
-            "control",
-            "preview",
-            "decide",
-            "board-state",
-            "board-item",
-            "board-messages",
-            "board-change",
-        ) or ((route in ("preview", "decide", "board-change")) != (req.method == "POST")):
+        if route not in (POST_ROUTES if req.method == "POST" else GET_ROUTES):
             return PlainTextResponse("Not found", 404, headers=HEADERS)
         body = None
         if req.method == "POST":

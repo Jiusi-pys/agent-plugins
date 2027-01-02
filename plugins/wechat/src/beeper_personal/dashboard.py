@@ -42,6 +42,7 @@ def eventkit_status(folder):
     from .apple_actions import apple_status
 
     state = apple_status(folder)
+    state.pop("binding", None)
     return state if state["checked_ms"] is not None else None
 
 

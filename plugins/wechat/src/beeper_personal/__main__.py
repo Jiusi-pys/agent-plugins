@@ -39,6 +39,7 @@ def main():
             "social-console",
             "social-tick",
             "social-triage",
+            "social-context",
             "social-enable",
             "worker",
             "http",
@@ -50,12 +51,16 @@ def main():
     )
     args = parser.parse_args()
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if args.mode in ("social-triage", "social-enable"):
+    if args.mode in ("social-triage", "social-enable", "social-context"):
         from .followup_store import connect, milliseconds
         from .social_triage import enable, serve
 
         if "WeChat" not in (CONFIG / "networks").read_text().splitlines():
             parser.exit(1, "WeChat is not enabled on this host.")
+        if args.mode == "social-context":
+            from .social_lifecycle import serve as run_context
+
+            return run_context(DATA, CONFIG)
         if args.mode == "social-enable":
             with connect(DATA / "archive.sqlite3", write=True) as db:
                 enable(db, milliseconds())

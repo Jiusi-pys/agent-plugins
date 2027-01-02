@@ -129,6 +129,24 @@ dialog .text{background:white}
 .flow a{display:block}
 .more{font-size:13px}
 .buttons{justify-content:flex-end}
+.lifeJump{display:none}
+.lifeGrid{display:grid;gap:16px;align-items:start;grid-template-columns:minmax(0,1.45fr) minmax(315px,1fr)}
+.lifeBox{gap:11px}
+.lifeList{max-height:405px;overflow:auto;margin-inline:-9px}
+.lifeList summary{padding:11px 9px;gap:9px}
+.lifeList .detail{padding:13px}
+.grantForm label{display:grid;gap:5px;min-width:0}
+.grantForm input:not([type=checkbox]),.grantForm select{min-width:0;width:100%;max-width:100%}
+.grantForm .pick{display:flex;gap:10px;align-items:flex-start;cursor:pointer;line-height:1.55}
+.pick small{display:block;margin-top:2px}
+.pick input{margin-top:3px}
+.grantChoices{display:grid;gap:14px;background:var(--wash);padding:14px;border-radius:11px}
+.grantNumbers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media(max-width:740px){
+  .lifeGrid{grid-template-columns:minmax(0,1fr)}
+  .lifeJump{display:inline-flex}
+  .lifeList{max-height:320px}
+}
 @media(max-width:1190px){
   .shell{grid-template-columns:182px minmax(0,1fr)}
   aside{padding-inline:10px}.brand{gap:9px;font-size:18px}
@@ -230,19 +248,21 @@ const pages={
   actions:['动作','Actions','查看哪些事件共用同一个动作，以及动作调用的函数。'],
   hooks:['处理函数','Hooks','查看本机登记的 Hook、用途与调用来源。'],
   decisions:['共治记录','','查看最近 100 条来信的分析结果、跟进事项与 Telegram 上报状态。'],
+  lifecycle:['事件与授权','','查看双向对话识别的事件、回复计时与模拟动作，单独管理每个私聊的规则。'],
   capabilities:['外部能力','Capabilities','核对每项能力的作用范围、审批要求和可用状态。'],
   control:['控制中心','','核对待审批的请求，管理已授权的规则和预约。']
 };
 const stages=['users','events','actions','hooks'];
 const by=id=>document.getElementById(id);
 const page=location.pathname==='/'?'flows':location.pathname.slice(1);
-const isControl=page==='control';
+const isControl=page==='control',isLife=page==='lifecycle';
 const icons={
   flows:'M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h6q2 0 2 2v4.5M7 10v7h8',
   users:'M14 21v-2a6 6 0 0 0-12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 4a4 4 0 0 1 0 7m1 3q5 1 5 7',
   events:'M2 12h5l3-8 4 16 3-8h5',
   actions:'M14 2 4 14h7l-1 8 10-12h-7Z',
   hooks:'m7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16',
+  lifecycle:'M12 3a9 9 0 1 1-9 9M12 7v5l3 2M3 4v4h4M3 8q2-4 5-4',
   decisions:'M5 3h14v18H5zM8 8l1 1 2-2M14 8h2M8 14l1 1 2-2M14 14h2',
   capabilities:'M4 3h6v6H4zM14 15h6v6h-6zM4 15h6v6H4zM17 3v7M13.5 6.5h7',
   control:'M4 7h4m4 0h8M4 17h8m4 0h4M12 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0m4 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
@@ -324,7 +344,7 @@ const [title,,subtitle]=pages[page];
 document.title=title+' · 社交管家';
 by('title').textContent=title;
 by('description').textContent=subtitle;
-by('mode').append(icon(isControl?'control':'lock',14),isControl?'需审批':'只读');
+by('mode').append(icon(isControl?'control':'lock',14),isControl?'需审批':isLife?'本地模拟':'只读');
 by('local').append(icon('lock',15),'私有控制台');
 by('refresh').prepend(icon('refresh'));
 let view,control,index,loading=false,saving=false;
@@ -414,6 +434,7 @@ function description(row){
     hooks:()=>[['函数用途',row.description],['来源动作',references('actions',row.actions)],['执行方式',modeName(row.mode)],['调用次数',row.count]]
   };
   detail.append(fields(info[page]()),relatedPaths(paths));
+  if(page==='users' && !row.excluded && !row.muted) detail.append(link('lifecycle','管理个人模拟授权 →',id));
   return detail;
 }
 function summary(row){
@@ -576,7 +597,7 @@ function appleStatus(){
   return panel;
 }
 
-const opLabels={send:'即时发送',schedule:'预约发送',auto_reply:'单次自动回复',reminder:'新建提醒事项',revoke:'撤销自动回复',cancel:'取消预约'};
+const opLabels={send:'即时发送',schedule:'预约发送',auto_reply:'单次自动回复',reminder:'新建社交提醒',complete_reminder:'勾选社交提醒',revoke:'撤销自动回复',cancel:'取消预约'};
 const stateLabels={pending:'待审批',rejected:'已拒绝',expired:'已过期',executing:'执行中',failed:'执行失败',unknown:'结果待核对',created:'已创建',queued:'已入队',armed:'等待触发',cancelled:'已取消',revoked:'已撤销',issued:'等待设备回执',dispatched:'等待设备回执',checking:'核对中',sent:'已发送',sending:'发送中',approved:'已批准',completed:'已完成',triggered:'已触发'};
 const opName=op=>lookup('capabilities',op)?.name || opLabels[op] || op;
 function stateBadge(state){
@@ -593,10 +614,10 @@ function previewInfo(req){
   const data=[
     ['操作',opName(req.op)],['来源',req.source],
     ['平台',p.network || (req.op==='reminder'?'Apple 提醒事项':'微信')],['账号',p.account],
-    ['联系人',p.alias], [req.op==='reminder'?'提醒标题':'会话名称',p.title],['会话标识',p.chat_id],
+    ['联系人',p.alias], [p.target_list?'提醒标题':'会话名称',p.title],['目标清单',p.target_list],['原创建编号',p.origin_id],['会话标识',p.chat_id],
     ['触发条件',auto?(p.keyword?'包含关键词「'+p.keyword+'」':'下一条符合条件的私聊来信'):p.condition],
     ['次数限制',auto?'最多 1 次':null],
-    [auto?'规则到期时间':'计划时间',moment(p.time) || stamp(p.due_ms)],
+    [auto?'规则到期时间':req.op==='complete_reminder'?'原提醒到期时间':'计划时间',moment(p.time) || stamp(p.due_ms)],
     ['时区',p.timezone || 'Asia/Shanghai'],['作用范围',p.scope || cap?.scope],
     ['规则编号',p.rule_id],['任务编号',p.job_id],['提交时间',stamp(req.created_ms)],['审批截止',stamp(req.expires_ms)]
   ];
@@ -653,7 +674,7 @@ function previewForm(previous){
   const form=el('form','panel pad stack',el('h2','','新建请求'));
   form.id='draft';
   form.autocomplete='off';
-  const actions=['send','schedule','auto_reply','reminder'];
+  const actions=['send','schedule','auto_reply','reminder','complete_reminder'];
   const ops=actions.map(op=>[op,opName(op)]);
   const op=select('选择操作',ops,'op');
   const controls=div('fields stack');
@@ -665,7 +686,8 @@ function previewForm(previous){
   function draw(){
     const type=op.value;
     const cap=lookup('capabilities',type);
-    const apple=type==='reminder';
+    const finish=type==='complete_reminder';
+    const apple=type==='reminder'||finish;
     const enabled=cap?.ready && (!apple || view.apple.ready);
     error.hidden=true;
     controls.replaceChildren();
@@ -682,14 +704,17 @@ function previewForm(previous){
         const keyword=el('input');keyword.maxLength=256;keyword.placeholder='留空时匹配下一条符合条件的私聊来信';
         field('关键词（选填）','keyword',keyword,false);
       }
-    }else field('提醒标题','title',el('input'));
-    if(type!=='send'){
+    }else{
+      if(finish) field('原创建编号','origin_id',el('input'));
+      field(finish?'原提醒完整标题':'提醒标题','title',el('input'));
+    }
+    if(type!=='send' && !finish){
       const due=el('input');due.type='datetime-local';due.min=localTime(Date.now()+60000);
       if(type==='auto_reply') due.max=localTime(Date.now()+86400000);
       field((type==='auto_reply'?'规则到期时间':apple?'提醒时间':'发送时间')+'（北京时间）','due_ms',due);
     }
     const hint=type==='auto_reply'?'仅匹配未来来信，最多回复 1 次，有效期最长 24 小时。':
-      apple?'使用 Apple 系统默认清单。':'批准后按已核对的目标和正文入队。';
+      finish?'只勾选「社交」中由此桥创建的原提醒。':apple?'仅写入「社交」清单，到期时响铃。':'批准后按已核对的目标和正文入队。';
     note.textContent=!enabled?(apple?view.apple.reason || 'Apple 提醒事项尚未就绪。':'该操作当前不可用。'):
       !apple && !view.users.length?'尚无已绑定的联系人。':hint+' 提交后仍需明确批准。';
     submit.disabled=!enabled || (!apple && !view.users.length);
@@ -725,13 +750,24 @@ function activity(title,entries,key){
     const label=key==='rules'?'单次自动回复':opName(row.op);
     const header=el('summary','',span('grow',el('b','',[label,row.alias].filter(Boolean).join(' · ')),small(when)),stateBadge(state),icon('down'));
     const body=div('detail stack',fields([
-      ['来源',row.source],['会话名称',row.title],['账号',row.account],['会话标识',row.chat_id],
+      ['来源',row.source],['审批编号',row.request_id],['原提醒到期时间',row.reminder_due_ms?stamp(row.reminder_due_ms):null],['会话名称',row.title],['账号',row.account],['会话标识',row.chat_id],
       ['触发条件',key==='rules'?(row.keyword?'包含「'+row.keyword+'」':'下一条符合条件的私聊来信'):null],
       ['规则编号',row.rule_id || result.rule_id],['任务编号',row.job_id || result.job_id],
       ['处理结果',result.message || result.error || result.reason]
     ]));
     if(row.text!=null) body.append(div('text',row.text));
     if(state==='unknown') body.append(div('callout gold','执行结果尚未确认。请核对后再决定是否重新提交。'));
+    if(key==='history' && row.can_complete){
+      const btn=button('申请勾选原提醒',()=>{
+        const form=by('draft');
+        const op=form.elements.namedItem('op');
+        op.value='complete_reminder';
+        op.dispatchEvent(new Event('change'));
+        form.elements.namedItem('origin_id').value=row.request_id;
+        form.elements.namedItem('title').focus();
+      });
+      body.append(div('row spread',small('输入原标题核实后，再逐条审批。'),btn));
+    }
     const revoke=key==='rules' && row.can_revoke;
     const cancel=key==='jobs' && row.can_cancel;
     if(revoke || cancel){
@@ -753,12 +789,196 @@ function locate(){
   const req=by('selectedRequest');
   if(req){req.focus({preventScroll:true});req.scrollIntoView({block:'start'});}
 }
+const grantActions={
+  'reply.create':['超时后建待回复项','首条来信开始计时，连续消息不重置。'],
+  'reply.complete':['本人回复后勾选','只勾选对应的待回复项，保留后续约定。'],
+  'game.create':['为确认的游戏约定建项','双方同意、有明确的未来时间才提醒。']
+};
+const kindNames={game:'游戏约定',meal:'聚餐',meeting:'见面与会议',material:'资料',errand:'帮忙办事',check_in:'报平安',question:'提问',other:'其他'};
+const lifeStates={
+  mention:'提及',proposed:'待答复',accepted:'已约定',declined:'已拒绝',tentative:'未定',reschedule:'改期待确认',
+  requested:'收到请求',review:'待核对',open:'等待回复',answered:'已回复',waiting:'等待复核',notified:'已模拟建项',closed:'已结束',invalid:'已失效',
+  active:'生效中',blocked:'已暂停',replaced:'已替换',simulated:'已模拟',suppressed:'已抑制',pending:'等待复核',
+  stale:'已过时',skipped:'已跳过',deferred:'等待同步',quota:'超出配额',withdrawn:'已撤回'
+};
+function lifeBadge(state){
+  const color=['active','accepted','answered','notified','simulated','completed'].includes(state)?'green':
+    ['review','tentative','blocked','reschedule','quota'].includes(state)?'gold':['proposed','open','pending'].includes(state)?'blue':'';
+  return badge(lifeStates[state] || stateLabels[state] || state,color);
+}
+const actionName=key=>grantActions[key]?.[0] || key;
+function grantDetails(rule){
+  return fields([
+    ['联系人',rule.alias],['微信私聊',rule.title],
+    ['规则版本','v'+rule.version],['批准动作',rule.capabilities.map(actionName).join('、')],
+    ['超时等待',rule.capabilities.includes('reply.create')?rule.wait_minutes+' 分钟':null],
+    ['每日配额',rule.daily_cap+' 次 · 上海时间'],['夜间策略',rule.allow_night?'全天可模拟建项':'23:00–08:00 不建项，允许已授权的勾选'],
+    ['生效时间',rule.approved_ms==null?'本人批准后生效':stamp(rule.approved_ms)],
+    ['到期时间',stamp(rule.expires_ms)],['终止时间',rule.revoked_ms==null?null:stamp(rule.revoked_ms)],
+    ['预览有效至',rule.preview_expires_ms?stamp(rule.preview_expires_ms):null],
+    ['微信账号',rule.account_id],['会话 ID',rule.chat_id],
+    ['联系人 ID',rule.person_id],['发送人 ID',rule.sender_id],['绑定时间',stamp(rule.bound_ms)]
+  ]);
+}
+function grantReview(rule,revoke=false){
+  const dialog=by('approval');
+  const heading=el('h2','',(revoke?'撤销':'确认')+'「'+rule.alias+'」的模拟授权');
+  heading.id='approvalTitle';
+  const warning=revoke?'撤销后停止该版本未执行的动作，保留本地历史。':
+    (rule.replaces_id?'将完整替换授权 #'+rule.replaces_id+'，未选中的动作会停止。':'只处理批准后的新消息。')+' 不修改关系，不发送微信，不写入 Apple 提醒事项。';
+  const error=div('callout red');error.hidden=true;error.setAttribute('role','alert');
+  const cancel=button('返回',()=>dialog.close());
+  cancel.autofocus=true;
+  const confirm=button(revoke?'确认撤销':'批准模拟授权',async()=>{
+    cancel.disabled=confirm.disabled=true;
+    try{
+      if(revoke) await grantPost('grant-revoke',{id:rule.id,revoke:true});
+      else await grantPost('grant-approve',{token:rule.token,approve:true});
+      dialog.close();
+      status(revoke?'已撤销指定授权。':'个人规则已生效，仅限本地模拟。','green');
+      by('status').scrollIntoView({block:'nearest'});
+      await load(true);
+    }catch(e){error.textContent=e.message;error.hidden=false;cancel.disabled=false;}
+  },revoke?'red':'primary');
+  dialog.replaceChildren(div('stack',heading,div('callout gold',warning),div('review',grantDetails(rule)),error,div('row buttons',cancel,confirm)));
+  dialog.oncancel=e=>{if(saving)e.preventDefault();};
+  dialog.showModal();
+}
+async function grantPost(route,payload){
+  if(saving) throw new Error('正在处理上次操作，请稍后核对。');
+  saving=true;++sequence;
+  by('refresh').disabled=true;
+  by('content').inert=true;
+  try{return await api(route,payload);}
+  finally{by('content').inert=false;by('refresh').disabled=false;saving=false;}
+}
+const targetKey=t=>JSON.stringify([t.person_id,t.account_id,t.chat_id,t.sender_id,t.bound_ms]);
+function grantForm(data){
+  const form=el('form','panel pad stack grantForm');
+  form.id='grantForm';
+  form.autocomplete='off';
+  const options=data.targets.map((t,i)=>[targetKey(t), t.alias+' · '+(t.title||t.chat_id)+' · '+(i+1)]);
+  const target=select('授权私聊',[['','请选择已绑定的微信私聊'],...options]);
+  target.required=true;
+  const matching=data.targets.filter(t=>t.person_id===anchor());
+  if(matching.length===1) target.value=targetKey(matching[0]);
+  const hint=div('sub');
+  target.onchange=()=>{
+    const t=data.targets.find(t=>targetKey(t)===target.value);
+    hint.textContent=t?'账号 '+t.account_id+' · 发送人 '+t.sender_id:'商家、陌生人、静默及绑定不明的联系人不可选。';
+  };
+  target.onchange();
+  const number=(val,max)=>Object.assign(el('input'),{type:'number',inputMode:'numeric',min:'1',max,value:val,required:true});
+  const wait=number(5,10080),cap=number(8,100);
+  const expires=Object.assign(el('input'),{type:'datetime-local',required:true,min:localTime(data.now_ms+60000),value:localTime(data.now_ms+7*86400000)});
+  const toggle=(label,note,key)=>{
+    const input=Object.assign(el('input'),{type:'checkbox',value:key,name:'scope'});
+    return el('label','pick',input,span('',strong(label),el('small','',note)));
+  };
+  const choices=div('grantChoices',...Object.entries(grantActions).map(([k,[name,note]])=>toggle(name,note,k)));
+  const night=toggle('允许夜间建项','默认 23:00–08:00 暂停建项，不限制已授权的勾选。','night');
+  const error=div('callout red');error.setAttribute('role','alert');error.hidden=true;
+  const submit=el('button','primary','预览个人规则');
+  submit.type='submit';submit.disabled=!options.length;
+  form.append(div('row spread',el('h2','','个人持续授权'),badge('仅模拟','blue')),
+    el('label','fields','授权私聊',target),hint,choices,
+    div('grantNumbers',el('label','','等待分钟',wait),el('label','','每天最多次数',cap)),
+    el('label','','到期时间（北京时间）',expires),night,error,submit,
+    link('control/relationships','管理联系人与静默设置 →'));
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(saving || submit.disabled || event.submitter!==submit) return;
+    error.hidden=true;
+    const selected=new FormData(form).getAll('scope');
+    const {person_id,account_id,chat_id}=data.targets.find(t=>targetKey(t)===target.value);
+    try{
+      const rule=await grantPost('grant-preview',{person_id,account_id,chat_id,
+        capabilities:selected.filter(k=>k!=='night'),wait_minutes:Number(wait.value),daily_cap:Number(cap.value),
+        expires_ms:Date.parse(expires.value+':00+08:00'),allow_night:selected.includes('night')});
+      grantReview(rule);
+    }catch(e){error.hidden=false;error.textContent=e.message;}
+  };
+  return form;
+}
+function lifecycleRecords(section,title,rows,hint){
+  const box=div('panel pad stack lifeBox',div('row spread',el('h2','',title),badge(rows.length+' 条')));
+  if(!rows.length){box.append(small(hint));return box;}
+  const list=div('lifeList');
+  for(const row of rows){
+    const rule=section==='grants',event=section==='events',window=section==='windows';
+    const state=event?row.phase:row.state;
+    const label=rule?'授权 v'+row.version:event?kindNames[row.kind]||row.kind:window?'回复计时':actionName(row.capability);
+    const time=rule?'到期 '+stamp(row.expires_ms):window?'截止 '+stamp(row.due_ms):row.due_ms?'时间 '+stamp(row.due_ms):
+      row.proposed_ms?'提议 '+stamp(row.proposed_ms):'更新 '+stamp(row.updated_ms);
+    const body=div('detail stack');
+    if(rule){
+      body.append(grantDetails(row));
+      if(['active','blocked'].includes(state)){
+        body.append(div('row spread',small(state==='blocked'?'请核对身份、分组、静默与规则版本。':'仅在此私聊中生效。'),
+          button('撤销授权',()=>grantReview(row,true),'red')));
+      }
+    }else{
+      body.append(fields([
+        ['记录编号','#'+row.id],['事件版本',event?'v'+row.revision:null],['更新时间',row.updated_ms?stamp(row.updated_ms):null],
+        ['开始计时',row.start_ms?stamp(row.start_ms):null],['提议时间',row.proposed_ms?stamp(row.proposed_ms):null],
+        ['关联计时',row.window_id?'#'+row.window_id:null],['关联授权',row.grant_id?'#'+row.grant_id:null],['关联事件',row.event_id?'#'+row.event_id:null],
+        ['模拟标题',row.title||null],['模拟勾选',row.completed_ms?stamp(row.completed_ms):null],['原动作',row.original_id?'#'+row.original_id:null],['闹钟时间',row.alarm_ms?stamp(row.alarm_ms):null]
+      ]));
+    }
+    if(event && row.history?.length){
+      body.append(el('h3','','近期变化'));
+      for(const h of row.history){
+        const who=h.direction==='owner'?'本人':'对方';
+        const time=h.proposed_ms||h.due_ms;
+        body.append(div('row spread',small('v'+h.revision+' · '+stamp(h.ts)+' · '+who),
+          lifeBadge(h.phase),time?small(stamp(time)):small('时间待定')));
+      }
+    }
+    const line=el('details','entry',el('summary','',span('grow',el('b','',row.alias+' · '+label),
+      small('#'+row.id+'　'+time)),lifeBadge(state),icon('down')),body);
+    line.id='life-'+section+'-'+row.id;
+    list.append(line);
+  }
+  box.append(list);
+  return box;
+}
+function lifecyclePage(data,prior){
+  const poll=data.poll||{};
+  const summary=div('panel pad stack',
+    div('row spread',div('row',icon('refresh',20),el('h2','','每 '+(poll.interval_seconds||30)+' 秒轮询')),
+      badge(!poll.enabled?'未启用':poll.online?'连接正常':'等待连接',poll.online?'green':'gold')),
+    div('row spread',small('已核对 '+(poll.verified??0)+' / '+(poll.tracked??0)+' 个私聊'),
+      small(poll.last_checked_ms?'最近核对 '+stamp(poll.last_checked_ms):'尚无核对记录')));
+  const shortcut=button('管理个人授权 ↓',()=>by('grantForm').scrollIntoView({block:'start'}),'ghost lifeJump');
+  summary.append(div('row spread',small((data.worker_alive?'分析运行中':'等待分析心跳')+' · 待分析 '+(data.backlog??0)+' 条'),shortcut));
+  const items=div('stack',summary,
+    lifecycleRecords('grants','授权记录',data.grants,'尚未批准个人规则。事件识别独立运行。'),
+    lifecycleRecords('events','近期事件',data.events,'尚未识别到事件。双方对话只保留来源引用。'),
+    lifecycleRecords('windows','回复计时',data.windows,'尚无计时记录。需先批准超时建项。'),
+    lifecycleRecords('effects','动作记录',data.effects,'暂无模拟动作。这里不会执行真实写入。'));
+  if(!by('lifeRecords')){
+    items.id='lifeRecords';
+    by('content').replaceChildren(div('stack',
+      div('callout gold','持续自动写入已关闭。以下规则只在本机模拟「社交」清单的建项与勾选，不发送微信。真实操作仍须在',link('control','控制中心'),'逐条批准。'),
+      div('lifeGrid',items,grantForm(data))));
+    return;
+  }
+  const active=Array.from(by('lifeRecords').querySelectorAll('details[open]'),d=>d.id);
+  by('lifeRecords').replaceChildren(...items.children);
+  for(const id of active) if(by(id)) by(id).open=true;
+  if(JSON.stringify(data.targets)!==JSON.stringify(prior.targets)){
+    by('grantForm').replaceWith(grantForm(data));
+    status('可授权的联系人已变更，请重新核对。');
+  }
+}
 function controlPage(){
   const relations=el('a','badge green','管理联系人与标签 →');
   relations.href='/control/relationships';
   const tasks=el('a','badge blue','处理跟进事项 →');
   tasks.href='/control/followups';
-  const left=div('stack',requests(),div('row',relations,tasks));
+  const life=link('lifecycle','查看事件与个人授权 →');
+  life.className='badge purple';
+  const left=div('stack',requests(),div('row',relations,tasks,life));
   left.id='pendingArea';
   const activityArea=div('stack',records());
   activityArea.id='activityArea';
@@ -780,7 +1000,7 @@ function syncControl(next,force=false){
 async function api(route,payload){
   const opts={mode:'same-origin',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(25000)};
   if(payload){
-    if(!isControl || !control.csrf) throw new Error('审批会话已失效，请刷新。');
+    if(!(isControl || isLife) || !control.csrf) throw new Error('审批会话已失效，请刷新。');
     opts.method='POST';
     opts.headers={'Content-Type':'application/json','X-Social-CSRF':control.csrf};
     opts.body=JSON.stringify(payload);
@@ -838,6 +1058,16 @@ async function load(poll=false){
   const n=++sequence;
   if(!poll) by('refresh').disabled=true;
   try{
+    if(isLife){
+      const data=await api('lifecycle');
+      if(n!==sequence || by('approval').open) return;
+      lifecyclePage(data,control);
+      control=data;
+      by('stamp').textContent='北京时间 · '+stamp(data.now_ms)+' 更新';
+      by('foot').textContent='每 30 秒刷新。事件、计时和动作各展示最近 30 条。';
+      if(!poll) status('');
+      return;
+    }
     if(isControl && by('pendingArea')){
       const [next,fresh]=await Promise.all([api('control'),poll?null:api('view')]);
       if(n!==sequence || by('approval').open) return;
@@ -880,8 +1110,8 @@ window.addEventListener('hashchange',()=>{
   if(!view || saving) return;
   if(isControl) load();else by('content').replaceChildren(catalogue());
 });
-if(isControl){
-  setInterval(()=>{if(!document.hidden) load(true);},15000);
+if(isControl || isLife){
+  setInterval(()=>{if(!document.hidden) load(true);},isLife?30000:15000);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden) load(true);});
 }
 by('nav').querySelector('[aria-current]')?.scrollIntoView({block:'nearest',inline:'center'});

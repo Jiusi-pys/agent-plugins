@@ -224,18 +224,18 @@ def setup_client():
     )
 
 
-def infer(client, payload, allowed):
+def infer(client, payload, allowed, *, instructions=PROMPT, output_format=schema):
     # Hermes's Codex transport can omit output on response.completed. Consume
     # only the final message item and require a successful terminal event.
     answer = None
     with client.responses.create(
         model=MODEL,
         reasoning={"effort": EFFORT},
-        instructions=PROMPT,
+        instructions=instructions,
         input=[
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}
         ],
-        text={"format": schema(allowed)},
+        text={"format": output_format(allowed)},
         store=False,
         stream=True,
         tools=[],
@@ -296,7 +296,7 @@ def decide(raw, client_factory=setup_client):
         return EMPTY, 4
 
 
-def main():
+def main(decider=decide, empty=EMPTY):
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     logging.disable(logging.CRITICAL)
@@ -304,12 +304,12 @@ def main():
     with open(os.devnull, "wb") as null:
         os.dup2(null.fileno(), 1)
         os.dup2(null.fileno(), 2)
-    result, code = EMPTY, 3
+    result, code = empty, 3
     try:
         signal.signal(signal.SIGALRM, timeout)
         signal.alarm(82)
         if len(sys.argv) == 1:
-            result, code = decide(sys.stdin.buffer.read(MAX_BYTES + 1))
+            result, code = decider(sys.stdin.buffer.read(MAX_BYTES + 1))
         else:
             code = 2
     except (OSError, TimeoutError):

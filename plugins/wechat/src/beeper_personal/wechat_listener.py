@@ -4,7 +4,8 @@ import logging
 import sqlite3
 from contextlib import contextmanager
 
-from .archive import UPSERT, normalize, recent_cutoff
+from . import social_poll
+from .archive import UPSERT, delivered, normalize, recent_cutoff
 from .beeper import BeeperError
 from .followup_rules import intake_mode
 
@@ -80,13 +81,26 @@ class WeChatInbox:
         ).fetchone():
             return
         now = self.store.now()
+        social = social_poll.enabled(db)
+        if social:
+            from .social_lifecycle import capture
+
+            db.executemany(
+                """DELETE FROM social_poll_pending
+                WHERE account_id=? AND chat_id=? AND message_id=? AND (direct=0 OR ?!=0)""",
+                ((*data[:3], data[-1]) for data in records),
+            )
         for data in records:
             row = db.execute(
                 "SELECT * FROM messages WHERE account_id=? AND chat_id=? AND id=?", data[:3]
             ).fetchone()
-            if not row or not _eligible(db, row):
+            if not row or (row["ts"] < recent_cutoff(now) and not (row["deleted"] or row["edited_at"])):
                 continue
-            if row["ts"] < recent_cutoff(now) and not (row["deleted"] or row["edited_at"]):
+            if social:
+                # Same transaction as messages and catch-up cursor. The legacy task queue
+                # may be waiting on a model or may not recognize this edit or withdrawal.
+                capture(db, row, now * 1000)
+            if not _eligible(db, row):
                 continue
             # Freeze the maximum authority before another arrival can block this chat.
             mode = "excluded"
@@ -150,7 +164,7 @@ class WeChatInbox:
                 ):
                     raise BeeperError("Chat scope changed")
                 record = api.lookup(row["chat_id"], row["id"])
-                if record is None or record.get("id") != row["id"]:
+                if record is None or record.get("id") != row["id"] or not delivered(record):
                     raise BeeperError("Message unavailable")
                 record = normalize(row["account_id"], row["chat_id"], record)
             with transaction(self.db):

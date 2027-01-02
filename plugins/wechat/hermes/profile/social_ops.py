@@ -1,6 +1,5 @@
 """Hermes social operations. Health, definitions, requests and receipts. Only the separate owner UI can approve."""
 
-import json
 import os
 import shutil
 import sqlite3
@@ -62,6 +61,7 @@ def social_health() -> dict:
         "social-console.service",
         "social-tick.service",
         "social-triage.service",
+        "social-context.service",
     ]
     states = systemctl("is-active", *["beeper-personal-" + n for n in names]).splitlines()
     result["services"] = dict(zip(names, states)) if len(states) == len(names) else {"state": "unknown"}
@@ -108,30 +108,10 @@ def social_health() -> dict:
             ).fetchone()[0]
     except (sqlite3.Error, ValueError):
         result["archive"] = "unavailable"
-    status = LOCAL / "eventkit" / "status.json"
-    if status.is_file():
-        try:
-            obj = json.loads(status.read_text())
-            result["apple"] = {
-                k: obj[k]
-                for k in (
-                    "checked_at",
-                    "authorization",
-                    "accessible_lists",
-                    "writable_lists",
-                    "icloud_lists",
-                    "write_enabled",
-                    "bridge_version",
-                )
-                if k in obj
-            }
-            result["apple"]["fresh"] = (
-                0 <= time.time() - datetime.fromisoformat(obj["checked_at"]).timestamp() <= 360
-            )
-        except (ValueError, OSError, KeyError, TypeError):
-            result["apple"] = "no verified status"
-    else:
-        result["apple"] = "unverified"
+    # Use the same live, target-bound check as the approval page.
+    from beeper_personal.social_approval import capabilities
+
+    result["apple"] = capabilities(LOCAL)["apple"]
     return result
 
 
@@ -139,12 +119,16 @@ def social_health() -> dict:
 def social_decisions(msg_pk: int | None = None, limit: int = 10) -> dict:
     """本人询问时按共治记录编号或最近来信查识别、动作、Hook、上报和关联事项。没有原文。"""
     from beeper_personal.followup_store import connect, positive
+    from beeper_personal.social_lifecycle import overview as lifecycle
     from beeper_personal.social_triage import overview
 
     with connect(LOCAL / "archive.sqlite3") as db:
-        return overview(
+        result = overview(
             db, limit=min(positive(limit), 50), pk=positive(msg_pk) if msg_pk is not None else None
         )
+        if msg_pk is None:
+            result["lifecycle"] = lifecycle(db, limit=min(limit, 30))
+        return result
 
 
 @SERVER.tool(annotations=READ)
@@ -168,7 +152,16 @@ def social_capabilities() -> dict:
         **capabilities(LOCAL),
         "pages": {
             page: url + "/" + page
-            for page in ("users", "events", "actions", "hooks", "capabilities", "decisions", "control")
+            for page in (
+                "users",
+                "events",
+                "actions",
+                "hooks",
+                "capabilities",
+                "decisions",
+                "lifecycle",
+                "control",
+            )
         },
         "flows": url + "/",
     }
@@ -176,7 +169,7 @@ def social_capabilities() -> dict:
 
 @SERVER.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False))
 def social_request(
-    op: Literal["send", "schedule", "auto_reply", "reminder", "cancel", "revoke"],
+    op: Literal["send", "schedule", "auto_reply", "reminder", "complete_reminder", "cancel", "revoke"],
     person_id: str | None = None,
     text: str | None = None,
     due_ms: int | None = None,
@@ -184,9 +177,12 @@ def social_request(
     title: str | None = None,
     job_id: str | None = None,
     rule_id: str | None = None,
+    origin_id: str | None = None,
 ) -> dict:
     """只创建待审批预览，不执行。仅本人明确委托后用。send 传 person_id、text；schedule 再传 due_ms；
-    auto_reply 再传截止 due_ms 与可选关键词，未来一次最多 24h；reminder 传 title、due_ms；
+    auto_reply 再传截止 due_ms 与可选关键词，未来一次最多 24h；reminder 仅在「社交」清单创建，传 title、due_ms。
+    complete_reminder 勾选原项，传原始创建请求编号 origin_id 和完整原始 title。
+    每次申请都会生成新的审批编号。重复请求先用 social_receipt 核对原编号，回执不明时不要另提相同请求。
     cancel 仅传 job_id，revoke 仅传 rule_id。展示完整目标、全文、时区、时间和 approval_url，须本人打开控制页批准。"""
     from beeper_personal.social_approval import stage
 
@@ -200,6 +196,7 @@ def social_request(
         "title": title,
         "job_id": job_id,
         "rule_id": rule_id,
+        "origin_id": origin_id,
     }
     req = stage(LOCAL, {k: v for k, v in args.items() if v is not None}, "Social")
     req["preview"].pop("target_ref", None)
@@ -208,7 +205,7 @@ def social_request(
 
 @SERVER.tool(annotations=READ)
 def social_receipt(request_id: str) -> dict:
-    """用原请求编号核对状态。只有 sent 或 created 等最终回执表示成功。未知时严禁补发。"""
+    """用原请求编号核对状态。只有 sent、created 或 completed 等最终回执表示成功。未知时严禁补发。"""
     from beeper_personal.social_approval import inspect
 
     info = inspect(LOCAL, request_id)

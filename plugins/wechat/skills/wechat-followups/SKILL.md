@@ -1,6 +1,6 @@
 ---
 name: wechat-followups
-description: 查询和管理微信私聊联系人、平级关系、标签互斥与订阅合并、按需通知、本地计划与跟进事项。修改前先预览，获得用户明确批准后再确认。
+description: 查询和管理微信私聊联系人、平级关系、双向事件、个人模拟授权、计时与按需通知、本地计划与跟进事项。修改前先预览，获得用户明确批准后再确认。
 ---
 
 # 微信关系与事项
@@ -14,10 +14,17 @@ description: 查询和管理微信私聊联系人、平级关系、标签互斥�
 - 用 `list_wechat_followups` 按 pending、reply、task、review、history 或 all 查询，按需用 `get_wechat_followup(followup_id)` 核对来源、状态及 revision。待核对是待回复和待行动的子集。proposal 是候选，review 需要复核。已读不代表已回复，答应不代表办完。
 - 用 `list_wechat_sources(person_id)` 在指定联系人下按 q 查可补记的历史来信。更广的历史检索用 `search_archived_messages` 按当前 tag、person_id 以及含起点、不含终点的 start_ms、end_ms 限定。按 next_offset 继续翻页。查询不会创建待办。
 
+## 双向事件与个人授权
+
+- 用户询问特定联系人的邀约、计时、后续提醒或例外时，先核实同名身份，再查 `list_wechat_rules(person_id)` 的 `lifecycle`。检查 enabled、worker_alive、poll、rules、windows、events 和 effects。没有授权仍可识别事件。不要仅凭 notify_only 否定个人规则，禁止为此更改标签。
+- 仅使用启用后已绑定、未排除的同一微信私聊。每 30 秒主动核对，结合最近 45 分钟内最多 20 条有效双向消息和未结事件。已读、自动回复、预约消息不能作为本人手动答复。超时前复查，数据不完整时等待。连续来信按首条计时，回复只结束本轮待回复。答应活动需与对方提议一致，时间明确且在未来。拒绝、待定、改期和取消应单独解释。
+- 本人可在 Tailscale 的「事件与授权」页 `/lifecycle` 预览、批准或撤销指定私聊的持续模拟规则。分别授权 reply.create、reply.complete 和 game.create，并核对等待分钟、到期时间、每日上限及夜间限制。授权不追溯，不授予自动发信或计划权限。
+- automatic_writes 为 false。simulated 只表示本地模拟，review 需本人核对，不能声称已写入、勾选 Apple 或已经通知。待回复与活动分别去重。真实 Apple 动作仍需逐项批准，仅限配对 Mac 的「社交」清单，禁止退回 Daily。
+
 ## 来信权限
 
 - 查询 `list_wechat_rules` 的 `inbox_policy`。按 `get_wechat_contact` 的 `intake_mode`、`report_allowed` 和 `effective_event_ids` 解释实际处理范围。`configured_event_ids` 仅表示已配置的订阅。
-- 仅有同学关系或没有有效身份关系的已绑定联系人为 `notify_only`。social 仅在容易漏看的重要变更、临近截止等情况向本人 Telegram 私聊提示。不得自动建立待回复、行动候选、计划、计时器或提醒。普通聊天保持静默。
+- 仅有同学关系或没有有效身份关系的已绑定联系人为 `notify_only`。social 仅在容易漏看的重要变更、临近截止等情况向本人 Telegram 私聊提示。关系模板不自动建立待回复、行动候选、计划、计时器或提醒。另查独立的个人模拟授权。普通聊天保持静默。
 - 在未排除的前提下，关系集合中含家人或伴侣即允许 `planning`。在有效订阅内，明确交代或已确定的约定可通过 `plan_confirm → task.plan → open_plan` 建立本地计划。缺少可靠时间就不填期限。含糊的提议不直接安排。任何联系人的来信都不能授权微信外发、自动回复、预约或真实 Apple 提醒。
 - 所有关系平级，与顺序无关。先检查互斥，再合并订阅。陌生人只能与静默共存，不能与其他身份、课程小组或共同安排共存。冲突时请本人选择保留哪些标签，禁止自动删除或改组。商家或陌生人均为 `excluded`，跳过分析和上报。
 - 同学与伴侣并存时可按有效订阅建立本地计划。课程小组、共同安排和个人订阅本身不授予计划权限。重复标签、事件和同一消息的同一动作只计一次。静默保留允许的本地处理并关闭上报。变更关系不追溯开单。本人仍可按下方流程手动补记。

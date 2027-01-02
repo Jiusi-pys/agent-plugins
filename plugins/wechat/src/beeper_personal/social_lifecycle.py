@@ -1,0 +1,679 @@
+"""Durable conversation evidence, independent of the authority to act.
+
+This worker can only insert simulations in the archive. It has no bridge client,
+message sender or Telegram tool. Network inference runs outside the write lock.
+"""
+
+import logging
+import sqlite3
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+from . import social_context, social_grants, social_poll
+from .followup_rules import MINUTE, ZONE, compact, triage_excluded
+from .followup_store import connect, milliseconds
+from .wechat_listener import transaction
+
+LOG = logging.getLogger(__name__)
+DDL = """
+CREATE TABLE IF NOT EXISTS social_inputs(
+ msg_pk INTEGER PRIMARY KEY REFERENCES messages,person_id TEXT NOT NULL REFERENCES people,
+ account_id TEXT NOT NULL,chat_id TEXT NOT NULL,bound_ms INTEGER NOT NULL,
+ ts INTEGER NOT NULL,direction TEXT NOT NULL,valid INTEGER NOT NULL,
+ state TEXT NOT NULL,dirty INTEGER NOT NULL DEFAULT 1,lease INTEGER NOT NULL DEFAULT 0,
+ attempts INTEGER NOT NULL DEFAULT 0,engine TEXT,watch_id INTEGER,game_id INTEGER);
+CREATE INDEX IF NOT EXISTS social_input_scope ON social_inputs(account_id,chat_id,person_id,bound_ms,ts);
+CREATE INDEX IF NOT EXISTS social_input_queue ON social_inputs(state,ts,msg_pk);
+CREATE INDEX IF NOT EXISTS social_input_changes ON social_inputs(dirty);
+CREATE TABLE IF NOT EXISTS social_windows(
+ id INTEGER PRIMARY KEY, person_id TEXT NOT NULL,account_id TEXT NOT NULL,chat_id TEXT NOT NULL,
+ bound_ms INTEGER NOT NULL,grant_id INTEGER NOT NULL REFERENCES social_grants,
+ first_pk INTEGER NOT NULL REFERENCES social_inputs,reply_pk INTEGER REFERENCES social_inputs,
+ start_ms INTEGER NOT NULL,due_ms INTEGER NOT NULL,state TEXT NOT NULL,updated_ms INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS social_one_open ON social_windows(account_id,chat_id)
+ WHERE state IN ('open','notified');
+CREATE TABLE IF NOT EXISTS social_events(
+ id INTEGER PRIMARY KEY,person_id TEXT NOT NULL,account_id TEXT NOT NULL,chat_id TEXT NOT NULL,
+ bound_ms INTEGER NOT NULL,kind TEXT NOT NULL,phase TEXT NOT NULL,origin INTEGER NOT NULL REFERENCES social_inputs,
+ proposer TEXT,due_ms INTEGER,proposed_ms INTEGER,last_ts INTEGER NOT NULL,revision INTEGER NOT NULL,
+ updated_ms INTEGER NOT NULL, UNIQUE(origin,kind));
+CREATE INDEX IF NOT EXISTS social_event_scope ON social_events(person_id,account_id,chat_id,phase);
+CREATE TABLE IF NOT EXISTS social_revisions(
+ event_id INTEGER NOT NULL REFERENCES social_events,revision INTEGER NOT NULL,
+ msg_pk INTEGER NOT NULL REFERENCES social_inputs,phase TEXT NOT NULL,due_ms INTEGER,proposed_ms INTEGER,
+ updated_ms INTEGER NOT NULL,PRIMARY KEY(event_id,revision),UNIQUE(event_id,msg_pk,phase));
+CREATE TABLE IF NOT EXISTS social_event_sources(
+ msg_pk INTEGER NOT NULL REFERENCES social_inputs,event_id INTEGER NOT NULL REFERENCES social_events,
+ PRIMARY KEY(msg_pk,event_id));
+CREATE TABLE IF NOT EXISTS social_effects(
+ id INTEGER PRIMARY KEY, person_id TEXT NOT NULL,capability TEXT NOT NULL,grant_id INTEGER NOT NULL,
+ window_id INTEGER REFERENCES social_windows,event_id INTEGER REFERENCES social_events,
+ original_id INTEGER REFERENCES social_effects,source_pk INTEGER NOT NULL REFERENCES social_inputs,
+ due_ms INTEGER,alarm_ms INTEGER,state TEXT NOT NULL,created_ms INTEGER NOT NULL,
+ updated_ms INTEGER NOT NULL,charged_day TEXT,
+ CHECK ((window_id IS NULL)<>(event_id IS NULL)),
+ UNIQUE(window_id,capability),UNIQUE(event_id,capability));
+CREATE INDEX IF NOT EXISTS social_effect_wait ON social_effects(state);
+CREATE INDEX IF NOT EXISTS social_effect_quota ON social_effects(grant_id,charged_day)
+"""
+SCOPE = "person_id=? AND account_id=? AND chat_id=? AND bound_ms=?"
+ACTIVE = "phase NOT IN ('declined','cancelled','completed','review','expired')"
+
+
+def enable(db, now):
+    social_grants.ensure(db)
+    social_poll.ensure(db)
+    for sql in DDL.split(";"):
+        db.execute(sql)
+    # Bulk archive repairs also invalidate evidence, but never start a timer.
+    db.execute("""CREATE TRIGGER IF NOT EXISTS social_remove_evidence AFTER UPDATE ON messages
+      WHEN NEW.deleted<>0 OR NEW.edited_at IS NOT OLD.edited_at OR NEW.text IS NOT OLD.text
+        OR NEW.is_sender IS NOT OLD.is_sender OR NEW.sender_id IS NOT OLD.sender_id OR NEW.ts<>OLD.ts
+      BEGIN UPDATE social_inputs SET valid=0,dirty=1,state='withdrawn'
+        WHERE msg_pk=NEW.msg_pk AND valid=1; END""")
+    db.execute("INSERT OR IGNORE INTO meta VALUES('social_context_since',?)", (str(now),))
+
+
+def _scope(r):
+    return tuple(r[k] for k in ("person_id", "account_id", "chat_id", "bound_ms"))
+
+
+def _peer(db, account, chat):
+    peers = db.execute(
+        """SELECT DISTINCT m.sender_id,i.person_id,i.enabled_since_ms
+        FROM messages m JOIN accounts a USING(account_id)
+        JOIN chats c ON c.account_id=m.account_id AND c.id=m.chat_id
+        LEFT JOIN identities i USING(account_id,sender_id)
+        WHERE m.account_id=? AND m.chat_id=? AND a.network='WeChat' AND c.kind='single'
+        AND c.active=1 AND m.is_sender=0 AND m.deleted=0 AND m.kind NOT IN ('NOTICE','REACTION')
+        LIMIT 2""",
+        (account, chat),
+    ).fetchall()
+    return peers[0] if len(peers) == 1 and peers[0][0] and peers[0][1] else None
+
+
+def _manual(db, m):
+    if compact(m["text"]).startswith(
+        ("自动回复", "[自动回复]", "【自动回复】", "系统消息", "发送失败", "[发送失败]")
+    ):
+        return False
+    file = db.execute("PRAGMA database_list").fetchone()[2]
+    if not file:
+        return True
+    path = Path(file).with_name("outbox.sqlite3")
+    if not path.exists():
+        return Path(file).parent != Path.home() / ".local/state/beeper-personal"
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.3)) as q:
+            return not q.execute(
+                """SELECT 1 FROM jobs WHERE account_id=? AND chat_id=?
+                AND (message_id=? OR pending_id=? OR (message_id IS NULL AND
+                state IN ('sending','pending','unknown','checking','sent') AND text=?
+                AND abs(due-?)<=900)) LIMIT 1""",
+                (m["account_id"], m["chat_id"], m["id"], m["id"], m["text"], m["ts"] // 1000),
+            ).fetchone()
+    except sqlite3.Error:
+        return False
+
+
+def capture(db, m, now):
+    """Called inside the durable inbox UPSERT. Freeze eligibility even on exclusion."""
+    start = db.execute("SELECT value FROM meta WHERE key='social_context_since'").fetchone()
+    if not start or m["ts"] < int(start[0]) or m["ts"] > now + MINUTE or m["deleted"] or m["edited_at"]:
+        return
+    if m["is_sender"] is None or m["kind"] in (
+        None,
+        "NOTICE",
+        "REACTION",
+        "SYSTEM",
+        "TYPING",
+        "RECEIPT",
+    ):
+        return
+    if db.execute("SELECT 1 FROM social_inputs WHERE msg_pk=?", (m["msg_pk"],)).fetchone():
+        return
+    account, chat = m["account_id"], m["chat_id"]
+    peer = _peer(db, account, chat)
+    if not peer or m["ts"] < peer[2] or (not m["is_sender"] and m["sender_id"] != peer[0]):
+        return
+    person = peer[1]
+    owner = bool(m["is_sender"])
+    valid = not triage_excluded(db, person) and (not owner or _manual(db, m))
+
+    def grant(cap):
+        if valid:
+            rule = social_grants.resolve(db, person, account, chat, m["ts"], max(now, m["ts"]), cap)
+            return rule and rule["id"]
+
+    db.execute(
+        """INSERT INTO social_inputs(msg_pk,person_id,account_id,chat_id,bound_ms,ts,
+        direction,valid,state,dirty,watch_id,game_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            m["msg_pk"],
+            person,
+            account,
+            chat,
+            peer[2],
+            m["ts"],
+            "owner" if owner else "peer",
+            int(valid),
+            "queued" if valid else "ignored",
+            int(valid),
+            grant("reply.complete" if owner else "reply.create"),
+            grant("game.create"),
+        ),
+    )
+
+
+def _current(db, r):
+    person, account, chat, bound = _scope(r)
+    peer = _peer(db, account, chat)
+    return peer and tuple(peer)[1:] == (person, bound) and not triage_excluded(db, person)
+
+
+def _input(db, pk):
+    return db.execute("SELECT * FROM social_inputs WHERE msg_pk=?", (pk,)).fetchone()
+
+
+def _grant(db, r, now, cap):
+    gid = r["game_id" if cap == "game.create" else "watch_id"]
+    if not gid or not r["valid"]:
+        return
+    g = social_grants.resolve(db, *_scope(r)[:3], r["ts"], now, cap)
+    if g and g["id"] == gid and g["bound_ms"] == r["bound_ms"]:
+        return g
+
+
+def _effect(db, source, cap, gid, now, *, window=None, event=None, due=None, original=None):
+    db.execute(
+        """INSERT INTO social_effects(person_id,capability,grant_id,window_id,event_id,
+        original_id,source_pk,due_ms,alarm_ms,state,created_ms,updated_ms)
+        VALUES(?,?,?,?,?,?,?,?,?,'waiting',?,?) ON CONFLICT DO NOTHING""",
+        (source["person_id"], cap, gid, window, event, original, source["msg_pk"], due, due, now, now),
+    )
+
+
+def _invalidate(db, pk, now):
+    for event in db.execute(
+        """SELECT e.* FROM social_events e JOIN social_event_sources s
+            ON s.event_id=e.id WHERE s.msg_pk=? AND e.phase<>'review'""",
+        (pk,),
+    ).fetchall():
+        _revise(db, event["id"], pk, "review", event["due_ms"], None, None, event["last_ts"], now)
+    db.execute(
+        """UPDATE social_effects SET state='review',updated_ms=? WHERE source_pk=?
+                OR window_id IN (SELECT id FROM social_windows WHERE first_pk=? OR reply_pk=?)""",
+        (now, pk, pk, pk),
+    )
+
+
+def _windows(db, scope, now):
+    # Last successful reply splits a burst. Rebuild the remaining segment in
+    # timestamp order, including pages arriving newest first and withdrawals.
+    w = db.execute(
+        f"SELECT * FROM social_windows WHERE {SCOPE} AND state IN ('open','notified')", scope
+    ).fetchone()
+    last = (
+        db.execute(
+            f"""SELECT max(ts) FROM social_inputs WHERE {SCOPE} AND valid=1
+        AND direction='owner' AND ts<=?""",
+            (*scope, now),
+        ).fetchone()[0]
+        or 0
+    )
+    if w:
+        reply = db.execute(
+            f"""SELECT * FROM social_inputs WHERE {SCOPE} AND valid=1 AND direction='owner'
+            AND ts>=? AND ts<=? ORDER BY ts,msg_pk LIMIT 1""",
+            (*scope, w["start_ms"], now),
+        ).fetchone()
+        if reply:
+            db.execute(
+                "UPDATE social_windows SET state='answered',reply_pk=?,updated_ms=? WHERE id=?",
+                (reply["msg_pk"], now, w["id"]),
+            )
+            item = db.execute(
+                """SELECT * FROM social_effects WHERE window_id=? AND capability='reply.create'
+                AND state='simulated'""",
+                (w["id"],),
+            ).fetchone()
+            if item and reply["watch_id"] == w["grant_id"] and _grant(db, reply, now, "reply.complete"):
+                _effect(
+                    db, reply, "reply.complete", w["grant_id"], now, window=w["id"], original=item["id"]
+                )
+            w = None
+    # A terminated window consumes only its own burst. A later withdrawal of
+    # the reply must not resurrect it. Do not mask a new grant's first inbound.
+    fence = db.execute(
+        """SELECT max(CASE WHEN w.reply_pk IS NOT NULL THEN reply.ts
+        ELSE w.updated_ms END) FROM social_windows w
+        LEFT JOIN social_inputs reply ON reply.msg_pk=w.reply_pk
+        WHERE w.person_id=? AND w.account_id=? AND w.chat_id=? AND w.bound_ms=?
+        AND w.grant_id IN (SELECT id FROM social_grants WHERE revoked_ms IS NULL)
+        AND w.state NOT IN ('open','notified')""",
+        scope,
+    ).fetchone()[0]
+    last = max(last, fence or 0)
+    first = db.execute(
+        f"""SELECT * FROM social_inputs WHERE {SCOPE} AND direction='peer' AND valid=1
+        AND watch_id IN (SELECT id FROM social_grants WHERE revoked_ms IS NULL) AND ts>? AND ts<=? ORDER BY ts,msg_pk LIMIT 1""",
+        (*scope, last, now),
+    ).fetchone()
+    g = first and _grant(db, first, now, "reply.create")
+    if w and (not g or g["id"] != w["grant_id"]):
+        db.execute(
+            "UPDATE social_windows SET state=?,updated_ms=? WHERE id=?",
+            ("blocked" if first else "withdrawn", now, w["id"]),
+        )
+        w = None
+    if not g:
+        return
+    db.execute(
+        """UPDATE social_windows SET state='blocked',updated_ms=?
+        WHERE state IN ('open','notified') AND account_id=? AND chat_id=?
+        AND (grant_id<>? OR bound_ms<>?)""",
+        (now, scope[1], scope[2], g["id"], scope[3]),
+    )
+    due = first["ts"] + g["wait_minutes"] * MINUTE
+    if w:
+        if w["first_pk"] != first["msg_pk"]:
+            db.execute(
+                "UPDATE social_windows SET first_pk=?,start_ms=?,due_ms=?,updated_ms=? WHERE id=?",
+                (first["msg_pk"], first["ts"], due, now, w["id"]),
+            )
+        return
+    if db.execute(
+        """SELECT 1 FROM social_windows WHERE account_id=? AND chat_id=? AND
+        state IN ('open','notified')""",
+        (scope[1], scope[2]),
+    ).fetchone():
+        return
+    db.execute(
+        """INSERT INTO social_windows(person_id,account_id,chat_id,bound_ms,grant_id,first_pk,
+        start_ms,due_ms,state,updated_ms) VALUES(?,?,?,?,?,?,?,?,'open',?)""",
+        (*scope, g["id"], first["msg_pk"], first["ts"], due, now),
+    )
+
+
+def _revise(db, eid, pk, phase, due, proposed, proposer, ts, now):
+    db.execute(
+        """UPDATE social_events SET phase=?,due_ms=?,proposed_ms=?,proposer=?,
+            revision=revision+1,last_ts=?,updated_ms=? WHERE id=?""",
+        (phase, due, proposed, proposer, ts, now, eid),
+    )
+    db.execute(
+        """INSERT INTO social_revisions SELECT id,revision,?,phase,due_ms,proposed_ms,updated_ms
+                  FROM social_events WHERE id=?""",
+        (pk, eid),
+    )
+    if phase != "accepted":
+        db.execute(
+            """UPDATE social_effects SET state='review',updated_ms=? WHERE event_id=?
+            AND state IN ('waiting','simulated')""",
+            (now, eid),
+        )
+
+
+def _events(db, r):
+    return db.execute(
+        f"""SELECT * FROM social_events WHERE {SCOPE} AND {ACTIVE}
+        AND last_ts<=? AND (last_ts>=? OR coalesce(proposed_ms,due_ms)>=?)
+        ORDER BY last_ts DESC,id DESC LIMIT 12""",
+        (*_scope(r), r["ts"], r["ts"] - 45 * MINUTE, r["ts"] - 45 * MINUTE),
+    ).fetchall()
+
+
+def _apply(db, r, fact, now):
+    pk, ts, actor = r["msg_pk"], r["ts"], r["direction"]
+    kind, phase, at = fact["kind"], fact["phase"], fact["due_ms"]
+    candidates = [e for e in _events(db, r) if e["kind"] == kind]
+    match = next((e for e in candidates if e["id"] == fact["ref"]), None)
+    if fact["ref"] is not None and not match:
+        return
+    if (
+        phase in ("proposed", "requested")
+        and at
+        and db.execute(
+            f"""SELECT 1 FROM social_events
+        WHERE {SCOPE} AND kind=? AND last_ts>? AND (due_ms=? OR proposed_ms=?) LIMIT 1""",
+            (*_scope(r), kind, ts, at, at),
+        ).fetchone()
+    ):
+        return
+    if phase in ("proposed", "requested", "mention"):
+        same = [e for e in candidates if (e["proposed_ms"] or e["due_ms"]) == at]
+        if not match and len(same) == 1:
+            match = same[0]
+        elif match and at and (match["proposed_ms"] or match["due_ms"]) not in (None, at):
+            match = None
+        elif (
+            not match
+            and len(candidates) == 1
+            and not (candidates[0]["proposed_ms"] or candidates[0]["due_ms"])
+        ):
+            match = candidates[0]
+    if match:
+        eid = match["id"]
+        due, proposed, offered = match["due_ms"], match["proposed_ms"], match["proposer"]
+    else:
+        if phase not in ("proposed", "mention", "requested", "tentative"):
+            return
+        cursor = db.execute(
+            """INSERT INTO social_events(person_id,account_id,chat_id,bound_ms,kind,phase,
+            origin,last_ts,revision,updated_ms) VALUES(?,?,?,?,?,?,?,?,0,?) ON CONFLICT DO NOTHING""",
+            (*_scope(r), kind, phase, pk, ts, now),
+        )
+        if not cursor.rowcount:
+            return
+        eid = cursor.lastrowid
+        due = proposed = offered = None
+    if phase == "accepted" and (
+        not match
+        or match["phase"] not in ("proposed", "tentative", "reschedule", "requested")
+        or actor != "owner"
+        or offered != "peer"
+    ):
+        return
+    db.executemany(
+        "INSERT OR IGNORE INTO social_event_sources VALUES(?,?)",
+        [(source, eid) for source in fact["evidence"]],
+    )
+    if match and (
+        phase == "mention" or (match["phase"] == "accepted" and phase in ("accepted", "proposed"))
+    ):
+        return
+    if phase in ("proposed", "requested", "reschedule"):
+        proposed = at if phase == "reschedule" else at or proposed
+        offered = actor
+    elif phase == "accepted":
+        if at and at != proposed:
+            phase, proposed, offered = "reschedule", at, actor
+        else:
+            due, proposed = proposed, None
+    elif phase in ("cancelled", "declined", "completed"):
+        proposed = None
+    if match and (phase, due, proposed, offered) == tuple(
+        match[k] for k in ("phase", "due_ms", "proposed_ms", "proposer")
+    ):
+        return
+    _revise(db, eid, pk, phase, due, proposed, offered, ts, now)
+    if kind == "game" and phase == "accepted" and due and due > now:
+        origin = _input(db, match["origin"])
+        g = _grant(db, r, now, "game.create")
+        if (
+            g
+            and origin["game_id"] == g["id"]
+            and origin["valid"]
+            and not social_grants.quiet(g, due, "game.create")
+        ):
+            _effect(db, r, "game.create", g["id"], now, event=eid, due=due)
+
+
+# A partial timeline can contain the answer before its antecedent. Check
+# the same barriers both before inference and before committing its result.
+READY = """EXISTS(SELECT 1 FROM chats c JOIN accounts a USING(account_id)
+    WHERE c.id=i.chat_id AND c.account_id=i.account_id AND c.catchup IS NULL
+    AND c.error IS NULL AND a.error IS NULL)
+    AND NOT EXISTS(SELECT 1 FROM social_poll_pending p WHERE p.account_id=i.account_id
+    AND p.chat_id=i.chat_id)"""
+
+
+def analyze_one(db, *, clock=milliseconds, extract=None):
+    now = clock()
+    query = f"""SELECT i.* FROM social_inputs i WHERE i.valid=1 AND i.ts<=? AND {READY}
+        AND (i.state='queued' OR (i.state='running' AND i.lease<=?))
+        AND NOT EXISTS (SELECT 1 FROM social_inputs j WHERE j.account_id=i.account_id
+           AND j.chat_id=i.chat_id AND j.state='running' AND j.lease>?)
+        ORDER BY i.ts,i.msg_pk LIMIT 1"""
+    if not db.execute(query, (now, now, now)).fetchone():
+        return False
+    with transaction(db):
+        r = db.execute(query, (now, now, now)).fetchone()
+        if not r:
+            return False
+        pk = r["msg_pk"]
+        if not _current(db, r):
+            db.execute("UPDATE social_inputs SET state='ignored',valid=0,dirty=1 WHERE msg_pk=?", (pk,))
+            return True
+        payload = social_context.build(db, pk, _events(db, r))
+        db.execute(
+            "UPDATE social_inputs SET state='running',attempts=attempts+1,lease=? WHERE msg_pk=?",
+            (now + 120_000, pk),
+        )
+    try:
+        facts = social_context.validate(payload, (extract or social_context.extract)(payload))
+        engine = "model" if extract is None else "fixture"
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+        # No raw model response or message text in logs. Local fallback is fact-only.
+        facts = social_context.fallback(payload)
+        engine = "fallback"
+    now = clock()
+    with transaction(db):
+        live = _input(db, pk)
+        if live["state"] != "running" or live["attempts"] != r["attempts"] + 1:
+            return True
+        if not _current(db, live):
+            db.execute("UPDATE social_inputs SET valid=0,dirty=1,state='ignored' WHERE msg_pk=?", (pk,))
+        elif not db.execute(
+            f"SELECT 1 FROM social_inputs i WHERE i.msg_pk=? AND {READY}", (pk,)
+        ).fetchone() or payload != social_context.build(db, pk, _events(db, live)):
+            db.execute("UPDATE social_inputs SET state='queued' WHERE msg_pk=?", (pk,))
+        else:
+            for fact in facts:
+                _apply(db, live, fact, now)
+            db.execute("UPDATE social_inputs SET state='done',engine=? WHERE msg_pk=?", (engine, pk))
+    return True
+
+
+def _dispatch(db, item, now):
+    cap = item["capability"]
+    r = _input(db, item["source_pk"])
+    g = _grant(db, r, now, cap)
+    if not g or g["id"] != item["grant_id"]:
+        return "blocked"
+    if cap == "game.create":
+        event = db.execute("SELECT * FROM social_events WHERE id=?", (item["event_id"],)).fetchone()
+        if event["phase"] != "accepted" or event["due_ms"] != item["due_ms"] or item["due_ms"] <= now:
+            return "review"
+        if db.execute(
+            f"""SELECT 1 FROM social_inputs WHERE {SCOPE} AND state IN ('queued','running')""", _scope(r)
+        ).fetchone():
+            return "waiting"
+    elif (
+        cap == "reply.complete"
+        and not db.execute(
+            """SELECT 1 FROM social_effects WHERE id=? AND window_id=?
+                  AND capability='reply.create' AND state='simulated'""",
+            (item["original_id"], item["window_id"]),
+        ).fetchone()
+    ):
+        return "review"
+    if now - item["created_ms"] > 15 * MINUTE:
+        return "expired"
+    if not social_poll.fresh(db, r["account_id"], r["chat_id"], r["ts"], now):
+        return "waiting"
+    day = datetime.fromtimestamp(now / 1000, ZONE).date().isoformat()
+    used = db.execute(
+        "SELECT count(*) FROM social_effects WHERE grant_id=? AND charged_day=?", (g["id"], day)
+    ).fetchone()[0]
+    if used >= g["daily_cap"]:
+        return "quota"
+    db.execute("UPDATE social_effects SET charged_day=? WHERE id=?", (day, item["id"]))
+    return "simulated"
+
+
+def reconcile(db, now):
+    """One serializable pass. Owner replies and withdrawals always win over timers."""
+    with transaction(db):
+        stale = db.execute(
+            f"""SELECT * FROM social_events WHERE {ACTIVE}
+            AND coalesce(proposed_ms,due_ms,last_ts)+?<?""",
+            (24 * 60 * MINUTE, now),
+        ).fetchall()
+        for row in stale:
+            _revise(
+                db, row["id"], row["origin"], "expired", row["due_ms"], None, None, row["last_ts"], now
+            )
+        changes = db.execute("SELECT * FROM social_inputs WHERE dirty=1 AND ts<=?", (now,)).fetchall()
+        for row in changes:
+            if not row["valid"]:
+                _invalidate(db, row["msg_pk"], now)
+            db.execute("UPDATE social_inputs SET dirty=0 WHERE msg_pk=?", (row["msg_pk"],))
+        for scope in dict.fromkeys(map(_scope, changes)):
+            _windows(db, scope, now)
+        for w in db.execute("SELECT * FROM social_windows WHERE state='open'").fetchall():
+            first = _input(db, w["first_pk"])
+            g = _grant(db, first, now, "reply.create")
+            status = None
+            if not g or g["id"] != w["grant_id"]:
+                status = "blocked"
+            elif now - w["due_ms"] > 15 * MINUTE:
+                status = "expired"
+            elif (
+                now >= w["due_ms"]
+                and social_poll.fresh(db, w["account_id"], w["chat_id"], w["due_ms"], now)
+                and not social_grants.quiet(g, now + MINUTE, "reply.create")
+            ):
+                _effect(db, first, "reply.create", g["id"], now, window=w["id"], due=now + MINUTE)
+                status = "notified"
+            if status:
+                db.execute(
+                    "UPDATE social_windows SET state=?,updated_ms=? WHERE id=?", (status, now, w["id"])
+                )
+        for item in db.execute("SELECT * FROM social_effects WHERE state='waiting'").fetchall():
+            status = _dispatch(db, item, now)
+            if status not in ("waiting", "simulated") and item["capability"] == "reply.create":
+                db.execute("UPDATE social_windows SET state=? WHERE id=?", (status, item["window_id"]))
+            if status != "waiting":
+                db.execute(
+                    "UPDATE social_effects SET state=?,updated_ms=? WHERE id=?",
+                    (status, now, item["id"]),
+                )
+
+
+def overview(db, person_id=None, limit=30):
+    since = db.execute("SELECT value FROM meta WHERE key='social_context_since'").fetchone()
+    result = {
+        "automatic_writes": False,
+        "enabled": bool(since),
+        "poll": social_poll.stats(db),
+        "events": [],
+        "windows": [],
+        "effects": [],
+        "rules": [],
+        "list": "社交",
+        "mode": "simulation",
+    }
+    if not since:
+        return result
+    result["since_ms"] = int(since[0])
+    stamp = db.execute("SELECT value FROM meta WHERE key='social_context_heartbeat'").fetchone()
+    result["worker_alive"] = bool(stamp and 0 <= milliseconds() - int(stamp[0]) < 30000)
+    result["model"] = "gpt-6-luna"
+    result["effort"] = "high"
+    where = " WHERE x.person_id=?" if person_id else ""
+    args = (person_id,) if person_id else ()
+    for name, fields in (
+        ("events", "kind,phase,due_ms,proposed_ms,revision"),
+        ("windows", "state,due_ms,start_ms,grant_id"),
+        ("effects", "capability,state,due_ms,alarm_ms,window_id,event_id,original_id,grant_id"),
+    ):
+        result[name] = [
+            dict(row)
+            for row in db.execute(
+                f"""SELECT x.id,p.alias,x.person_id,x.updated_ms,{fields}
+            FROM social_{name} x JOIN people p USING(person_id){where}
+            ORDER BY x.updated_ms DESC,x.id DESC LIMIT ?""",
+                (*args, max(1, min(100, limit))),
+            )
+        ]
+    for e in result["events"]:
+        e["history"] = [
+            dict(h)
+            for h in db.execute(
+                """SELECT r.revision,r.phase,r.due_ms,r.proposed_ms,
+            i.direction,i.ts,i.engine FROM social_revisions r JOIN social_inputs i USING(msg_pk)
+            WHERE r.event_id=? ORDER BY r.revision DESC LIMIT 10""",
+                (e["id"],),
+            )
+        ]
+    for effect in result["effects"]:
+        if effect["capability"] == "reply.create":
+            effect["completed_ms"] = db.execute(
+                """SELECT updated_ms FROM social_effects
+                 WHERE window_id=? AND original_id=? AND capability='reply.complete' AND state='simulated'""",
+                (effect["window_id"], effect["id"]),
+            ).fetchone()
+            effect["completed_ms"] = effect["completed_ms"][0] if effect["completed_ms"] else None
+        effect["title"] = (
+            "和" + effect["alias"] + "玩游戏"
+            if effect["capability"] == "game.create"
+            else "回复" + effect["alias"]
+        )
+    if person_id:
+        result["rules"] = [
+            {
+                k: r[k]
+                for k in (
+                    "id",
+                    "state",
+                    "capabilities",
+                    "version",
+                    "wait_minutes",
+                    "expires_ms",
+                    "daily_cap",
+                    "allow_night",
+                )
+            }
+            for r in social_grants.overview(db, milliseconds())["grants"]
+            if r["person_id"] == person_id and r["revoked_ms"] is None
+        ]
+    result["backlog"] = db.execute(
+        "SELECT count(*) FROM social_inputs x"
+        + where
+        + (" AND " if where else " WHERE ")
+        + "state IN ('queued','running')",
+        args,
+    ).fetchone()[0]
+    return result
+
+
+def serve(data, config):
+    path = data / "archive.sqlite3"
+
+    def run():
+        with connect(path, write=True) as worker:
+            return analyze_one(worker)
+
+    with connect(path, write=True) as db, ThreadPoolExecutor(max_workers=1) as pool:
+        if not db.execute("SELECT 1 FROM meta WHERE key='social_context_since'").fetchone():
+            raise RuntimeError("Enable social context explicitly before starting")
+        job = None
+        heartbeat = 0
+        while "WeChat" in (config / "networks").read_text().splitlines():
+            try:
+                now = milliseconds()
+                reconcile(db, now)
+                if now - heartbeat >= 10000:
+                    with db:
+                        db.execute(
+                            "INSERT OR REPLACE INTO meta VALUES ('social_context_heartbeat',?)",
+                            (str(now),),
+                        )
+                    heartbeat = now
+                if job is not None and job.done():
+                    done, job = job, None
+                    done.result()
+                if (
+                    job is None
+                    and db.execute("""SELECT 1 FROM social_inputs WHERE state IN ('queued','running')
+                        LIMIT 1""").fetchone()
+                ):
+                    job = pool.submit(run)
+            except sqlite3.OperationalError:
+                LOG.warning("Social context storage busy. Retrying.")
+            time.sleep(1)

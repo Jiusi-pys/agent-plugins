@@ -48,8 +48,11 @@ DDL = """CREATE TABLE IF NOT EXISTS social_triage(
 
 def enable(db, now):
     """An explicit local opt-in. Never enqueue archived history on install/restart."""
+    from .social_lifecycle import enable as enable_context
+
     with transaction(db):
         db.execute(DDL)
+        enable_context(db, now)
         ensure_received_mode(db)
         db.execute("CREATE INDEX IF NOT EXISTS social_ready ON social_triage(state,next_ms)")
         db.execute("CREATE INDEX IF NOT EXISTS social_notice ON social_triage(notice,notice_ms)")
