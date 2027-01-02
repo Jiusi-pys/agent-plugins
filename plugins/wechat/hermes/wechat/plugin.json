@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "wechat",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "查询微信本地归档，预览并确认联系人、规则与事项变更。",
   "author": {
     "name": "Jiusi-pys"

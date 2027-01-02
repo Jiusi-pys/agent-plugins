@@ -55,6 +55,9 @@ async def check():
         lifecycle = rules["lifecycle"]
         if (
             lifecycle["automatic_writes"]
+            or not lifecycle.get("audit", {}).get("enabled")
+            or lifecycle["audit"]["path"] != "/audit"
+            or lifecycle["audit"]["automatic_writes"]
             or lifecycle["mode"] != "simulation"
             or lifecycle["poll"]["interval_seconds"] != 30
         ):

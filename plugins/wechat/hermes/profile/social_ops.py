@@ -126,6 +126,11 @@ def social_decisions(msg_pk: int | None = None, limit: int = 10) -> dict:
         result = overview(
             db, limit=min(positive(limit), 50), pk=positive(msg_pk) if msg_pk is not None else None
         )
+        if msg_pk is not None:
+            from beeper_personal.social_audit import summaries
+
+            result["audit"] = summaries(db, None, pk=msg_pk, limit=2)
+            result["audit_url"] = _portal() + "/audit#live-" + str(msg_pk)
         if msg_pk is None:
             result["lifecycle"] = lifecycle(db, limit=min(limit, 30))
         return result
@@ -160,6 +165,7 @@ def social_capabilities() -> dict:
                 "capabilities",
                 "decisions",
                 "lifecycle",
+                "audit",
                 "control",
             )
         },

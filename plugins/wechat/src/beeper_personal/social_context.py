@@ -1,8 +1,8 @@
 """Extract facts from a single verified conversation, with no access to actions.
 
-Only social_inputs from the same binding are eligible for context. The model
-can cite those message keys and open occurrences supplied by the caller. It
-cannot choose a recipient, infer a clock value, grant consent or run a hook.
+Only an eligible live input can initiate a turn. Older archive rows from the
+same binding can supply evidence, never a new turn. The model cannot choose a
+recipient, infer a clock value, grant consent or run a hook.
 """
 
 import re
@@ -25,26 +25,39 @@ PHASES = (
 )
 FIELDS = {"kind", "phase", "ref", "due_ms", "evidence"}
 
-# A new binding, even with identical person and chat IDs, starts fresh. Never
-# resolve quoted IDs out of a message body or look up unverified archive text.
+# Drive from the live trigger, then seek one bound conversation's timeline.
+# LEFT JOIN by immutable message key *before* applying the scope checks. An
+# invalidated input or former binding must never re-enter as archive history.
 _CONTEXT = """
-SELECT i.msg_pk,i.ts,i.direction,m.kind,m.text
+SELECT m.msg_pk,m.ts,CASE m.is_sender WHEN 1 THEN 'owner' WHEN 0 THEN 'peer' END,
+       m.kind,m.text,i.msg_pk IS NULL,
+       CASE
+         WHEN m.deleted<>0 THEN '已撤回或隐藏'
+         WHEN m.edited_at IS NOT NULL THEN '已编辑，原文不可用'
+         WHEN m.is_sender IS NULL THEN '消息方向未核实'
+         WHEN m.kind IS NULL OR m.kind IN ('NOTICE','REACTION','SYSTEM','TYPING','RECEIPT')
+           THEN '系统通知或状态'
+         WHEN m.is_sender=0 AND NOT EXISTS (
+           SELECT 1 FROM identities b WHERE b.person_id=t.person_id AND b.account_id=t.account_id
+             AND b.enabled_since_ms=t.bound_ms AND b.sender_id=m.sender_id)
+           THEN '发送人不属于当前绑定'
+         WHEN i.msg_pk IS NOT NULL AND (i.account_id<>t.account_id OR i.chat_id<>t.chat_id
+              OR i.person_id<>t.person_id OR i.bound_ms<>t.bound_ms OR i.ts<>m.ts
+              OR i.direction<>CASE m.is_sender WHEN 1 THEN 'owner' ELSE 'peer' END)
+           THEN '身份绑定或消息信息已变更'
+         WHEN i.valid=0 THEN '接收时已排除或来源失效'
+       END
 FROM social_inputs t
-JOIN social_inputs i ON i.person_id=t.person_id AND i.account_id=t.account_id
- AND i.chat_id=t.chat_id AND i.bound_ms=t.bound_ms
-JOIN messages m ON m.msg_pk=i.msg_pk AND m.account_id=i.account_id
- AND m.chat_id=i.chat_id AND m.ts=i.ts
-JOIN chats c ON c.account_id=i.account_id AND c.id=i.chat_id AND c.kind='single' AND c.active=1
-JOIN accounts a ON a.account_id=i.account_id AND a.network='WeChat'
-WHERE t.msg_pk=? AND t.valid=1 AND i.valid=1 AND i.ts>=i.bound_ms
- AND i.ts>=t.ts-? AND (i.ts,i.msg_pk)<=(t.ts,t.msg_pk)
- AND m.deleted=0 AND m.edited_at IS NULL AND m.kind NOT IN ('NOTICE','REACTION')
- AND NOT EXISTS (SELECT 1 FROM person_tags WHERE person_id=i.person_id AND tag_id IN ('stranger','merchant'))
- AND EXISTS(SELECT 1 FROM identities b WHERE b.person_id=i.person_id AND b.account_id=i.account_id
-      AND b.enabled_since_ms=i.bound_ms AND
-      ((i.direction='owner' AND m.is_sender=1) OR
-       (i.direction='peer' AND m.is_sender=0 AND b.sender_id=m.sender_id)))
-ORDER BY i.ts DESC,i.msg_pk DESC LIMIT 20
+JOIN chats c ON c.account_id=t.account_id AND c.id=t.chat_id AND c.kind='single' AND c.active=1
+JOIN accounts a ON a.account_id=t.account_id AND a.network='WeChat'
+JOIN messages m ON m.account_id=t.account_id AND m.chat_id=t.chat_id
+ AND m.ts>=max(t.bound_ms,t.ts-?) AND (m.ts,m.msg_pk)<=(t.ts,t.msg_pk)
+LEFT JOIN social_inputs i ON i.msg_pk=m.msg_pk
+WHERE t.msg_pk=? AND t.valid=1
+ AND NOT EXISTS (SELECT 1 FROM person_tags WHERE person_id=t.person_id AND tag_id IN ('stranger','merchant'))
+ AND EXISTS(SELECT 1 FROM identities b WHERE b.person_id=t.person_id AND b.account_id=t.account_id
+      AND b.enabled_since_ms=t.bound_ms)
+ORDER BY m.ts DESC,m.msg_pk DESC
 """
 
 _UNTRUSTED = re.compile(
@@ -64,18 +77,69 @@ def _body(kind, text):
     return text
 
 
-def build(db, msg_pk, open_events):
-    """Caller supplies only the still-open occurrences for this binding."""
-    rows = db.execute(_CONTEXT, (msg_pk, EPISODE_GAP)).fetchall()
-    if not rows or rows[0][0] != msg_pk:
-        raise ValueError("ineligible input")
-    messages = []
+def _history_cutoff(db):
+    # Small pre-upgrade archives may not have captured receipt provenance.
+    tables = db.execute(
+        "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('meta','message_work')"
+    )
+    if tables.fetchone()[0] != 2:
+        return 0
+    row = db.execute("SELECT value FROM meta WHERE key='social_context_since'").fetchone()
+    return int(row[0]) if row else 0
+
+
+def _history_reason(db, pk, direction):
+    # Delivery flags are not persisted on messages. Require the original,
+    # verified receipt instead of inferring success from an archived echo.
+    row = db.execute(
+        """SELECT m.account_id,m.chat_id,m.id,m.ts,m.text,w.received_mode,w.state
+        FROM messages m JOIN message_work w ON w.msg_pk=m.msg_pk AND w.change_key='initial'
+        WHERE m.msg_pk=?""",
+        (pk,),
+    ).fetchone()
+    if not row or row[6] != "done":
+        return "未核实收发状态"
+    if row[5] not in ("notify_only", "planning"):
+        return "接收时已排除"
+    if direction == "owner":
+        from .social_lifecycle import _manual
+
+        if not _manual(
+            db, dict(zip(("account_id", "chat_id", "id", "ts", "text"), row[:5], strict=True))
+        ):
+            return "自动或预约发送，或手动发送来源未核实"
+    return None
+
+
+def _window(db, msg_pk):
+    """One selection rule for the inference payload and its audit metadata."""
+    rows = db.execute(_CONTEXT, (EPISODE_GAP, msg_pk))
+    messages, historical, excluded = [], [], []
+    cutoff = None
     remaining = 44000
-    for pk, ts, direction, kind, body in rows:
-        text = _body(kind, body)
+    for pk, ts, direction, kind, body, archived, reason in rows:
+        if not messages and (pk != msg_pk or archived or reason):
+            raise ValueError("ineligible input")
+        if len(messages) >= 20:
+            excluded.append({"msg_pk": pk, "ts": ts, "reason": "已达到 20 条上下文上限"})
+            break
+        if archived and not reason:
+            if cutoff is None:
+                cutoff = _history_cutoff(db)
+            reason = _history_reason(db, pk, direction) if ts < cutoff else "未通过实时接收核验"
+        text = "" if reason else _body(kind, body)
+        if archived and not reason and not text:
+            reason = "非文本或正文已过滤"
+        if reason:
+            if len(excluded) < 40:
+                excluded.append({"msg_pk": pk, "ts": ts, "reason": reason})
+            continue
         remaining -= len(text.encode())
         if remaining < 0:
+            excluded.append({"msg_pk": pk, "ts": ts, "reason": "上下文已达到字节限制"})
             break
+        if archived:
+            historical.append(pk)
         messages.append(
             {
                 "msg_pk": pk,
@@ -85,10 +149,23 @@ def build(db, msg_pk, open_events):
                 "text": text,
             }
         )
+    if not messages:
+        raise ValueError("ineligible input")
+    return messages[::-1], {"historical": historical[::-1], "excluded": excluded[::-1]}
+
+
+def history_info(db, msg_pk):
+    """Return only keys and fixed reasons. The caller holds the same read snapshot as build."""
+    return _window(db, msg_pk)[1]
+
+
+def build(db, msg_pk, open_events):
+    """Caller supplies only the still-open occurrences for this binding."""
+    messages, _ = _window(db, msg_pk)
     events = [
         {k: event[k] for k in ("id", "kind", "phase", "due_ms", "proposed_ms")} for event in open_events
     ]
-    return {"msg_pk": msg_pk, "messages": messages[::-1], "open_events": events}
+    return {"msg_pk": msg_pk, "messages": messages, "open_events": events}
 
 
 def _clock(message):

@@ -32,13 +32,14 @@ PAGES = (
     "/actions",
     "/hooks",
     "/decisions",
+    "/audit",
     "/lifecycle",
     "/capabilities",
     "/control",
 )
 GRANT_POST = ("grant-preview", "grant-approve", "grant-revoke")
 POST_ROUTES = ("preview", "decide", "board-change", *GRANT_POST)
-GET_ROUTES = ("view", "control", "board-state", "board-item", "board-messages", "lifecycle")
+GET_ROUTES = ("view", "control", "board-state", "board-item", "board-messages", "lifecycle", "audit")
 HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
@@ -121,6 +122,27 @@ def create_app(data, host, port=PORT):
                 if route == "board-change":
                     raise
                 raise ValueError("记录或查询条件无效") from exc
+        if route == "audit":
+            from . import social_audit
+
+            mode = params.get("mode")
+            pk = params.get("msg_pk")
+            if (
+                set(params) - {"mode", "msg_pk"}
+                or len(params.multi_items()) != len(params)
+                or mode not in (None, "live", "replay")
+                or pk is not None
+                and (
+                    mode is None
+                    or not pk.isascii()
+                    or not pk.isdecimal()
+                    or len(pk) > 19
+                    or not 0 < int(pk) < 2**63
+                )
+            ):
+                raise ValueError("请核对审计来源和消息编号")
+            with connect(data / "archive.sqlite3") as db:
+                return social_audit.inspect(db, mode=mode, msg_pk=int(pk) if pk else None)
         if route == "lifecycle":
             from . import social_lifecycle
 

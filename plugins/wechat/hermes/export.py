@@ -28,6 +28,8 @@ def files():
         "followups.py",
         "social_triage.py",
         "social_context.py",
+        "social_audit.py",
+        "social_plan.py",
         "social_lifecycle.py",
         "social_grants.py",
         "social_poll.py",

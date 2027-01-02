@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
+import test_social_actions as fixtures
 from starlette.testclient import TestClient
 from test_social_actions import AUTO, SEND
 
@@ -13,7 +14,7 @@ from beeper_personal import social_web as web
 from beeper_personal.followups import process_message
 from beeper_personal.social_view import snapshot
 
-pytest_plugins = ("test_social_actions",)
+ctx = fixtures.ctx
 HOST = "100.77.88.99"
 URL = f"http://{HOST}:8766"
 

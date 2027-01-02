@@ -10,7 +10,7 @@
 | 私人插件读写隧道或 stdio-write | 18 个查询和 7 个写入，包括原有 5 个消息工具和两个本地管理工具 |
 | Hermes social 的 stdio-social | 4 个微信归档、6 个关系与跟进查询、2 个管理工具。另有 socialops 的健康、手册、能力、共治记录、审批预览与回执共 6 个工具 |
 
-stdio-social 从微信归档读取。原有跟进计时器只在本机模拟。外部操作由独立的 socialops 提交预览，由本人在[私网控制中心](social-control.md)逐条核准后执行。查询和修改会进入所用客户端的上下文，指定联系人和时间范围可减少涉及的私人数据。Telegram 的对话经过 Telegram 及配置的模型服务。
+stdio-social 从微信归档读取。通过 `list_wechat_rules(person_id)` 查询 `lifecycle.audit.recent`，区分实机处理与回放建议。完整语境只在本人私网[决策审计](social-control.md#决策审计)中按需查看。原有跟进计时器只在本机模拟。外部操作由独立的 socialops 提交预览，由本人在[私网控制中心](social-control.md)逐条核准后执行。查询和修改会进入所用客户端的上下文，指定联系人和时间范围可减少涉及的私人数据。Telegram 的对话经过 Telegram 及配置的模型服务。
 
 ## 查询
 

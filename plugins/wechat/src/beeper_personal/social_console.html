@@ -214,6 +214,58 @@ dialog .text{background:white}
   .request .row{gap:7px}
 }
 @media(pointer:coarse){button,select,input,nav a{min-height:44px}input,select,textarea{font-size:16px}}
+.audit{gap:16px}
+.auditChooser{padding:12px 15px;display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.auditTabs{display:flex;gap:3px;background:var(--wash);border-radius:11px;padding:4px}
+.auditTabs a{display:flex;align-items:center;justify-content:center;gap:8px;color:var(--sub);font-weight:600;padding:7px 14px;border-radius:8px}
+.auditTabs a[aria-current=page]{background:white;color:var(--green);box-shadow:0 1px 4px #193e3321}
+.auditTabs a small{color:inherit;font-weight:500}
+.auditPick{display:flex;align-items:center;gap:6px;flex:1 1 330px;min-width:0}
+.auditPick select{flex:1 1 0;width:0;text-overflow:ellipsis}
+.auditPick button{padding:8px;min-width:39px}
+.auditPick button:first-child svg{transform:rotate(180deg)}
+.auditGrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.26fr);align-items:start;gap:16px}
+.auditGrid .stack{align-content:start}
+.auditBody{gap:18px}
+.audit .badge{white-space:normal;max-width:100%;text-align:left}
+.audit .entry summary{padding:12px 0}
+.audit .entry[open] summary,.audit .entry summary:hover{box-shadow:none;background:none;color:var(--green)}
+.audit .entry>.detail{padding:12px 10px;border:1px solid var(--line);border-radius:10px}
+.auditHeading{font-size:16px;display:flex;gap:9px;align-items:center}
+.auditHeading svg{color:var(--green)}
+.auditTimeline{display:grid;gap:12px;max-height:76vh;overflow:auto;padding:4px;scrollbar-width:thin;scroll-margin:16px}
+.auditLine{display:grid;gap:4px;justify-items:start;scroll-margin:14px;outline:none;min-width:0}
+.auditLine.owner{justify-items:end}
+.auditLine.owner .row{justify-content:flex-end}
+.auditCaption{gap:6px;max-width:100%;font-size:12px;color:var(--sub)}
+.auditCaption .badge{font-size:11px;padding:1px 6px}
+.auditMsg{max-width:97%;white-space:pre-wrap;unicode-bidi:plaintext;background:#f4f7f6;padding:9px 13px;border-radius:4px 12px 12px}
+.owner .auditMsg{border-radius:12px 4px 12px 12px;background:#e4f4ec}
+.auditLine.current .auditMsg{background:#e8f1fd;color:#204f80;border:1px solid #b7d5ed}
+.auditLine:focus .auditMsg{outline:3px solid #56b59c;outline-offset:2px}
+.auditRef{font:12px/1.6 ui-monospace,monospace;padding:1px 5px;min-height:25px;color:var(--green);border-radius:6px}
+.auditFacts{font-size:13px;gap:8px}
+.auditFacts .row{gap:7px}
+.auditSummary{font-size:15px;white-space:pre-wrap;unicode-bidi:plaintext}
+.auditCompare{background:#f5f9f8;border-radius:11px;padding:12px 14px;display:grid;gap:5px}
+.auditRoute{display:grid;gap:8px;padding:13px;border:1px solid var(--line);border-radius:11px}
+.auditReason{line-height:1.7;border-top:1px dashed var(--line);padding-top:7px;font-size:13px}
+.audit .section{display:grid;gap:10px}
+.audit .row,.audit .stack,.audit .section{min-width:0}
+.audit .block{padding-top:13px}
+@media(max-width:780px){
+  .auditGrid{grid-template-columns:minmax(0,1fr);gap:12px}
+  .auditChooser{padding:10px;gap:9px}
+  .auditTabs{width:100%}
+  .auditTabs a{flex:1;padding:8px}
+  .auditTimeline{max-height:none}
+  .auditGrid>.stack{display:contents}
+  .auditEvent{order:1}
+  .auditActions{order:2}
+  .auditBody{gap:12px}
+  .auditTabs a{min-height:40px}
+  .auditRef{min-height:34px;padding-inline:8px}
+}
 </style>
 </head>
 <body>
@@ -248,6 +300,7 @@ const pages={
   actions:['动作','Actions','查看哪些事件共用同一个动作，以及动作调用的函数。'],
   hooks:['处理函数','Hooks','查看本机登记的 Hook、用途与调用来源。'],
   decisions:['共治记录','','查看最近 100 条来信的分析结果、跟进事项与 Telegram 上报状态。'],
+  audit:['决策审计','','核对每次判断使用的对话、事件变化、动作建议与执行结果。'],
   lifecycle:['事件与授权','','查看双向对话识别的事件、回复计时与模拟动作，单独管理每个私聊的规则。'],
   capabilities:['外部能力','Capabilities','核对每项能力的作用范围、审批要求和可用状态。'],
   control:['控制中心','','核对待审批的请求，管理已授权的规则和预约。']
@@ -255,7 +308,7 @@ const pages={
 const stages=['users','events','actions','hooks'];
 const by=id=>document.getElementById(id);
 const page=location.pathname==='/'?'flows':location.pathname.slice(1);
-const isControl=page==='control',isLife=page==='lifecycle';
+const isControl=page==='control',isLife=page==='lifecycle',isAudit=page==='audit';
 const icons={
   flows:'M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h6q2 0 2 2v4.5M7 10v7h8',
   users:'M14 21v-2a6 6 0 0 0-12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 4a4 4 0 0 1 0 7m1 3q5 1 5 7',
@@ -263,6 +316,7 @@ const icons={
   actions:'M14 2 4 14h7l-1 8 10-12h-7Z',
   hooks:'m7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16',
   lifecycle:'M12 3a9 9 0 1 1-9 9M12 7v5l3 2M3 4v4h4M3 8q2-4 5-4',
+  audit:'M15 5V3H4v18h11v-3M7 7h4M7 11h2M7 15h2M21 21l-3-4M19 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   decisions:'M5 3h14v18H5zM8 8l1 1 2-2M14 8h2M8 14l1 1 2-2M14 14h2',
   capabilities:'M4 3h6v6H4zM14 15h6v6h-6zM4 15h6v6H4zM17 3v7M13.5 6.5h7',
   control:'M4 7h4m4 0h8M4 17h8m4 0h4M12 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0m4 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
@@ -472,7 +526,7 @@ function decisions(){
     div('','有 '+view.users.filter(u=>u.intake_mode==='planning').length+' 位联系人可按订阅自动建立本地事项，另有 '+view.users.filter(u=>u.intake_mode==='notify_only').length+' 位联系人只按需通知。同一人有多种关系也只计一次。'),
     small('含家人或伴侣标签可自动跟进，仅选同学只按需通知。含商家或陌生人标签则不分析、不上报。未绑定的身份不参与。静默保留本地分析，暂停上报。'),
     small('值得留意的来信、紧急求助、临近截止、需要立即决定或具体风险可报告至本人的 Telegram 私聊。不会自动联系微信好友或创建真实提醒。'),
-    div('row',manage,tasks)));
+    div('row',manage,tasks,link('audit','查看决策审计 →','live'))));
   const counts=div('metrics');
   for(const [title,n] of [['分析完成',info.states?.decided],['等待及分析中',(info.states?.running||0)+(info.states?.queued||0)],['已上报',info.notices?.sent],['本地规则兜底',info.states?.fallback]]){
     counts.append(div('panel metric',span('',small(title),el('b','',String(n||0)))));
@@ -494,6 +548,7 @@ function decisions(){
       for(const r of item.routes)routes.append(div('row',link('events',nameOf('events',r.event),r.event),icon('arrow'),link('actions',nameOf('actions',r.action),r.action),icon('arrow'),link('hooks',nameOf('hooks',r.hook),r.hook)));
       if(!item.routes.length) routes.append(small('未自动建立事项'));
       const detail=div('detail stack',routes,fields([['收信时策略',intakeNames[item.received_mode]||null],['上报判断',reasons[item.reason]||item.reason],['关联事项',item.items.map(n=>'#'+n).join('、')||'无'],['来源状态',item.withdrawn?'已编辑或撤回':'原始来信'],['私聊记录',item.notice==='sent'?(item.mirrored?'已写回会话':'会话写回待核对'):null]]));
+      detail.append(link('audit','查看本条决策审计 →','live-'+item.msg_pk));
       list.append(el('details','entry',header,detail));
     }
     if(!list.children.length)list.append(empty(info.records.length?'没有匹配记录':'还没有新来信记录',info.records.length?'可调整筛选条件。':'启用后只分析符合条件的新来信，不回放历史。'));
@@ -951,6 +1006,7 @@ function lifecyclePage(data,prior){
       small(poll.last_checked_ms?'最近核对 '+stamp(poll.last_checked_ms):'尚无核对记录')));
   const shortcut=button('管理个人授权 ↓',()=>by('grantForm').scrollIntoView({block:'start'}),'ghost lifeJump');
   summary.append(div('row spread',small((data.worker_alive?'分析运行中':'等待分析心跳')+' · 待分析 '+(data.backlog??0)+' 条'),shortcut));
+  summary.append(div('row',link('audit','查看决策审计 →')));
   const items=div('stack',summary,
     lifecycleRecords('grants','授权记录',data.grants,'尚未批准个人规则。事件识别独立运行。'),
     lifecycleRecords('events','近期事件',data.events,'尚未识别到事件。双方对话只保留来源引用。'),
@@ -1052,7 +1108,204 @@ async function write(route,payload,error){
     saving=false;
   }
 }
+// The owner-only audit endpoint is the sole source of private conversation text.
+// Build DOM nodes, never parse message bodies, aliases or model output as markup.
+const auditIntent={reply:'关注回复',observe:'继续观察',none:'无需动作',followup:'跟进行动',activity:'活动安排',close:'结束跟进'};
+const auditReport={none:'无需上报',notice:'值得留意',urgent:'紧急求助',decision:'需尽快决定',deadline:'临近截止',risk:'核实风险'};
+const auditNotice={none:'未上报',pending:'待上报',sending:'上报中',sent:'已上报',unknown:'结果待核对',duplicate:'已去重',suppressed:'已抑制',unavailable:'通道不可用'};
+const auditAction={'reply.watch':'关注待回复','telegram.report':'报告至 Telegram','reminder.create':'创建提醒','reminder.complete':'勾选提醒','event.observe':'观察事件',
+  'reply.open':'建立待回复','task.plan':'建立本地计划','task.suggest_material':'建议交付资料','task.suggest_arrival':'建议报平安','task.suggest_errand':'建议帮忙办事'};
+const auditStates={blocked:'未执行',observed:'仅观察',proposed:'仅建议',simulated:'已模拟',executed:'已执行',skipped:'已跳过',pending:'等待处理',review:'待核对'};
+const auditEngine={model:'模型分析',fallback:'本地规则',fixture:'合成演练',legacy:'原始记录'};
+const auditTitle=(name,title)=>el('h2','auditHeading',icon(name,18),title);
+const shortStamp=ts=>stamp(ts).slice(5);
+const auditNum=pk=>'#'+String(pk);
+function auditRefs(ids){
+  if(!ids?.length) return null;
+  const refs=div('row pills',small('依据'));
+  for(const pk of ids){
+    const b=button(auditNum(pk),()=>{
+      const msg=by('audit-msg-'+pk);
+      if(msg){
+        msg.focus({preventScroll:true});
+        msg.scrollIntoView({block:'center'});
+      }
+    },'auditRef');
+    b.setAttribute('aria-label','定位消息 '+pk);
+    b.dataset.ref=String(pk);
+    refs.append(b);
+  }
+  return refs;
+}
+function auditChooser(data){
+  const tabs=div('auditTabs');tabs.setAttribute('role','group');
+  tabs.setAttribute('aria-label','审计来源');
+  for(const [mode,label] of [['replay','隔离回放'],['live','实机记录']]){
+    const a=link('audit',label,mode);
+    a.append(small(String(data.available[mode]||0)));
+    if(data.mode===mode)a.setAttribute('aria-current','page');
+    tabs.append(a);
+  }
+  const chooser=div('panel auditChooser',tabs);
+  const rows=data.records;
+  if(!rows.length)return chooser;
+  const index=rows.findIndex(r=>r.msg_pk===data.detail?.msg_pk);
+  const pick=select('选择触发消息',rows.map(r=>[r.msg_pk,shortStamp(r.ts)+'　'+r.alias+(r.direction==='owner'?' · 本人':'')+'　'+auditNum(r.msg_pk)+' '+(r.preview||'')]));
+  if(index<0)pick.prepend(new Option('选择触发消息',''));
+  pick.value=index<0?'':String(rows[index].msg_pk);
+  function go(pk){if(pk) location.hash=data.mode+'-'+pk;}
+  pick.onchange=()=>go(pick.value);
+  function shift(label,offset){
+    const target=rows[index+offset];
+    const b=button(icon('arrow',17),()=>go(target?.msg_pk));
+    b.title=label;
+    b.setAttribute('aria-label',label);
+    b.disabled=index<0||!target;
+    return b;
+  }
+  chooser.append(div('auditPick',shift('上一条',1),pick,shift('下一条',-1)));
+  return chooser;
+}
+function auditConversation(data){
+  const d=data.detail;
+  const thread=div('auditTimeline');
+  const count=d.context.filter(m=>m.historical).length;
+  const triggers=new Map(data.records.map(r=>[r.msg_pk,r.intent]));
+  const evidence=new Set([...(d.proposal?.evidence||[]),...d.events.flatMap(e=>e.evidence||[]),...d.facts.flatMap(f=>f.evidence||[])]);
+  for(const m of d.context){
+    const owner=m.direction==='owner';
+    const number=!m.current && !m.historical && triggers.has(m.msg_pk)?
+      link('audit',auditNum(m.msg_pk),data.mode+'-'+m.msg_pk):span('mono',auditNum(m.msg_pk));
+    const meta=div('row auditCaption',strong(owner?'本人':d.alias),span('',stamp(m.ts).slice(0,10)===stamp(d.ts).slice(0,10)?stamp(m.ts).slice(11):shortStamp(m.ts)),number,
+      m.current?badge('触发消息','blue'):m.historical?badge('历史参考','green'):null,
+      evidence.has(m.msg_pk)?badge('证据','purple'):null);
+    const intent=triggers.get(m.msg_pk);
+    if(!m.redacted&&!m.historical&&auditIntent[intent]){
+      const caption='建议 · '+auditIntent[intent];
+      meta.append(m.current?badge(caption,'blue'):link('audit',caption,data.mode+'-'+m.msg_pk));
+    }
+    const text=m.redacted?'正文已隐藏':m.text || (m.kind==='TEXT'?'正文未用于判断':'非文字消息');
+    const line=div('auditLine'+(owner?' owner':'')+(m.current?' current':''),meta,div('auditMsg',text));
+    line.id='audit-msg-'+m.msg_pk;
+    line.tabIndex=-1;
+    thread.append(line);
+  }
+  const left=div('panel pad stack auditBody',
+    div('row spread',auditTitle('flows','对话上下文'),badge(d.context.length+' 条 · 历史参考 '+count+' 条')),
+    small(d.legacy?'旧版未保留完整输入，按归档重建可用范围。':'只展示本次判断使用的消息。历史参考不会单独触发动作。'),
+    thread.children.length?thread:small('没有可展示的上下文。'));
+  const skipped=div('detail stack');
+  for(const m of d.excluded){
+    skipped.append(div('',small((m.msg_pk?auditNum(m.msg_pk)+' · ':'')+(m.ts?shortStamp(m.ts):'')),div('',m.reason)));
+  }
+  if(d.excluded.length) left.append(el('details','entry block',el('summary','',strong('未纳入的消息'),badge(d.excluded.length+' 条'),icon('down')),skipped));
+  return left;
+}
+function auditEvents(rows,emptyText,refs=true){
+  if(!rows.length)return small(emptyText);
+  const box=div('stack auditFacts');
+  for(const e of rows){
+    const id=e.id??e.ref;
+    box.append(div('stack auditFacts',div('row',
+      strong((id!=null?auditNum(id)+' · ':'')+(kindNames[e.kind]||e.kind)),lifeBadge(e.phase),
+      e.revision?small('v'+e.revision):null,el('code','',e.kind+' / '+e.phase)),
+      e.proposed_ms?small('提议时间 '+stamp(e.proposed_ms)):null,e.due_ms?small('约定时间 '+stamp(e.due_ms)):null,
+      refs?auditRefs(e.evidence):null));
+  }
+  return box;
+}
+function auditActionRow(r){
+  const tint=['blocked','review','pending'].includes(r.status)?'gold':['simulated','executed'].includes(r.status)?'green':'';
+  const label=({'game.create':'创建游戏提醒','eventkit.create':'写入 Apple 提醒','reply.complete':'勾选待回复提醒'})[r.hook]||auditAction[r.action]||actionName(r.action);
+  const route=div('row pills',div('row pills',badge('Action','purple'),el('code','',r.action||'无')),icon('arrow',15),
+      div('row pills',badge('Hook','gold'),el('code','',r.hook||'无')));
+  return div('auditRoute',
+    div('row spread',strong(label||'无动作'),badge(auditStates[r.status]||r.status,tint)),
+    route,r.capability?small('所需权限 · '+r.capability):null,
+    r.reason?div('auditReason',r.reason):null);
+}
+function auditDecisions(data){
+  const d=data.detail,p=d.proposal,policy=d.policy;
+  const conclusion=div('panel pad stack',
+    div('row spread',auditTitle('audit','判断与建议'),badge(d.legacy?'历史重建':auditEngine[d.engine]||d.engine,'green')),
+    p?.topic?strong(p.topic):null,
+    p?.summary?div('auditSummary',p.summary):small(d.legacy?'旧版没有保存逐条建议。这里只核对已记录的事实和执行结果。':'本条没有补充说明。'),
+    p&&!d.legacy?div('row',badge(auditIntent[p.intent]||p.intent,'purple'),badge(auditReport[p.report]||p.report)):null,auditRefs(p?.evidence));
+  if(!d.legacy&&p?.routes?.length){
+    const routes=div('stack auditFacts',small('建议路径 · Event → Action → Hook'));
+    for(const route of p.routes){
+      routes.append(div('row pills',el('code','',route.event),icon('arrow',15),
+        el('code','',route.action),icon('arrow',15),el('code','',route.hook)));
+    }
+    conclusion.append(routes);
+  }
+  if(d.original){
+    const o=d.original;
+    conclusion.append(div('auditCompare',div('row spread',strong('原实机记录'),link('audit','核对原记录 →','live-'+d.msg_pk)),
+      small('上下文 '+o.context_count+' 条 · 计时 '+o.windows+' 个 · 动作 '+o.effects+' 条 · '+(auditNotice[o.report]||o.report)),
+      typeof o.received_watch==='boolean'?small('接收时授权 · 回复计时'+(o.received_watch?'有':'无')+' · 游戏提醒'+(o.received_game?'有':'无')):null,
+      auditEvents(o.events,'无关联事件',false)));
+  }
+  const event=div('panel pad stack auditEvent',div('row spread',auditTitle('events','事件变化'),badge('Event','blue')),
+    div('section',small('判断前的未结事件'),auditEvents(d.before,d.legacy?'旧版未保存事前快照。':'无未结事件')),
+    div('section block',small('本条识别'+(d.fact_engine?' · '+(auditEngine[d.fact_engine]||d.fact_engine):'')),auditEvents(d.facts,d.legacy?'旧版未保存原始识别结果。':'没有新增事实。')),
+    div('section block',small('关联事件与状态'),auditEvents(d.events,'未关联事件')));
+  const actions=div('panel pad stack auditActions',
+    div('row spread',auditTitle('actions','动作与处理函数'),badge(d.actions.length+' 项')),
+    ...d.actions.map(auditActionRow));
+  if(!d.actions.length)actions.append(small('没有动作或 Hook 记录。'));
+  actions.append(div('section block',el('h3','','权限与执行结果'),fields([
+    ['处理策略',intakeNames[policy.mode]||policy.mode||'未知'],['个人授权',data.mode==='replay'?'回放未载入':policy.grants.join('、')||'无'],
+    ['静默',policy.muted==null?'未知':policy.muted?'已开启':'未开启'],
+    ['回复等待设置',data.mode==='replay'?'回放禁用':policy.wait_minutes?policy.wait_minutes+' 分钟':'未配置'],
+    ['Telegram 上报',auditNotice[d.report]||d.report],['持续自动写入',policy.automatic_writes?'开启':'关闭']])));
+  return div('auditGrid',div('stack',auditConversation(data),event),div('stack',conclusion,actions));
+}
+function auditPage(data){
+  const d=data.detail;
+  const out=div('stack audit',auditChooser(data));
+  if(!d){
+    out.append(div('panel',empty(data.records.length?'未找到该条审计记录':'暂时没有审计记录',
+      data.records.length?'可在上方选择其他消息。':'可切换查看另一种审计来源。')));
+    return out;
+  }
+  const replay=data.mode==='replay';
+  out.append(div('row spread',
+    div('row',strong(d.alias),span('mono',auditNum(d.msg_pk)),small(stamp(d.ts)),badge(replay?'隔离回放':'实机记录',replay?'blue':'green')),
+    small(replay?'仅模拟分析，不发送消息或写入 Apple 提醒。':'只读核对，不会再次执行动作。')),
+    auditDecisions(data));
+  return out;
+}
+async function loadAudit(){
+  const n=++sequence;
+  by('refresh').disabled=true;
+  const root=by('content');
+  root.setAttribute('aria-busy','true');
+  status('');
+  try{
+    const m=/^(live|replay)(?:-([1-9]\d{0,18}))?$/.exec(anchor());
+    const query=m?'?mode='+m[1]+(m[2]?'&msg_pk='+m[2]:''):'';
+    const data=await api('audit'+query);
+    if(n!==sequence)return;
+    root.replaceChildren(auditPage(data));
+    for(const b of root.querySelectorAll('.auditRef')) if(!by('audit-msg-'+b.dataset.ref)){b.disabled=true;b.title='证据不在当前上下文内';}
+    by('foot').textContent='私网只读 · 北京时间 · 消息正文仅供本人核对';
+    by('stamp').textContent=data.detail?.recorded_ms?'记录时间 '+stamp(data.detail.recorded_ms):'';
+    const timeline=root.querySelector('.auditTimeline');
+    if(timeline)timeline.scrollTop=timeline.scrollHeight;
+  }catch(err){
+    if(n!==sequence)return;
+    status(err.message,'red');
+    root.replaceChildren(empty('审计数据暂不可用','可刷新重试或切换来源。'),div('row',link('audit','实机记录','live'),link('audit','隔离回放','replay')));
+  }finally{
+    if(n===sequence){
+      by('refresh').disabled=false;
+      root.setAttribute('aria-busy','false');
+    }
+  }
+}
 async function load(poll=false){
+  if(isAudit)return loadAudit();
   if(loading || saving || by('approval').open) return;
   loading=true;
   const n=++sequence;
@@ -1107,6 +1360,7 @@ function useView(next){
 }
 by('refresh').onclick=()=>load();
 window.addEventListener('hashchange',()=>{
+  if(isAudit)return loadAudit();
   if(!view || saving) return;
   if(isControl) load();else by('content').replaceChildren(catalogue());
 });

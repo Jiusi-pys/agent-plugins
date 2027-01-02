@@ -13,7 +13,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from . import social_context, social_grants, social_poll
+from . import social_audit, social_context, social_grants, social_plan, social_poll
 from .followup_rules import MINUTE, ZONE, compact, triage_excluded
 from .followup_store import connect, milliseconds
 from .wechat_listener import transaction
@@ -69,9 +69,13 @@ def enable(db, now):
     social_poll.ensure(db)
     for sql in DDL.split(";"):
         db.execute(sql)
-    # Bulk archive repairs also invalidate evidence, but never start a timer.
-    db.execute("""CREATE TRIGGER IF NOT EXISTS social_remove_evidence AFTER UPDATE ON messages
+    social_audit.ensure(db, now)
+    # Replace the pre-upgrade trigger in the enable transaction. A type-only
+    # repair (for example TEXT -> NOTICE) also withdraws the original evidence.
+    db.execute("DROP TRIGGER IF EXISTS social_remove_evidence")
+    db.execute("""CREATE TRIGGER social_remove_evidence AFTER UPDATE ON messages
       WHEN NEW.deleted<>0 OR NEW.edited_at IS NOT OLD.edited_at OR NEW.text IS NOT OLD.text
+        OR NEW.kind IS NOT OLD.kind
         OR NEW.is_sender IS NOT OLD.is_sender OR NEW.sender_id IS NOT OLD.sender_id OR NEW.ts<>OLD.ts
       BEGIN UPDATE social_inputs SET valid=0,dirty=1,state='withdrawn'
         WHERE msg_pk=NEW.msg_pk AND valid=1; END""")
@@ -379,8 +383,9 @@ def _apply(db, r, fact, now):
     ):
         return
     db.executemany(
-        "INSERT OR IGNORE INTO social_event_sources VALUES(?,?)",
-        [(source, eid) for source in fact["evidence"]],
+        """INSERT OR IGNORE INTO social_event_sources SELECT msg_pk,? FROM social_inputs
+          WHERE msg_pk=? AND valid=1 AND person_id=? AND account_id=? AND chat_id=? AND bound_ms=?""",
+        [(eid, source, *_scope(r)) for source in fact["evidence"]],
     )
     if match and (
         phase == "mention" or (match["phase"] == "accepted" and phase in ("accepted", "proposed"))
@@ -422,8 +427,27 @@ READY = """EXISTS(SELECT 1 FROM chats c JOIN accounts a USING(account_id)
     AND p.chat_id=i.chat_id)"""
 
 
-def analyze_one(db, *, clock=milliseconds, extract=None):
+def _checked_context(db, row):
+    """Isolate stale triggers at claim and commit, including pre-upgrade repairs."""
+    pk = row["msg_pk"]
+    if _current(db, row):
+        events = _events(db, row)
+        try:
+            return social_context.build(db, pk, events), social_context.history_info(db, pk)
+        except ValueError:
+            # The trigger no longer qualifies for this bound conversation.
+            # Database errors still propagate so a busy archive can be retried.
+            pass
+    db.execute("UPDATE social_inputs SET state='ignored',valid=0,dirty=1,lease=0 WHERE msg_pk=?", (pk,))
+    return None
+
+
+def analyze_one(db, *, clock=milliseconds, extract=None, propose=None, replay=False):
+    """Claim one verified trigger. No database lock spans either inference stage."""
+
     now = clock()
+    if replay and db.execute("PRAGMA database_list").fetchone()[2]:
+        raise ValueError("Replay requires isolated memory")
     query = f"""SELECT i.* FROM social_inputs i WHERE i.valid=1 AND i.ts<=? AND {READY}
         AND (i.state='queued' OR (i.state='running' AND i.lease<=?))
         AND NOT EXISTS (SELECT 1 FROM social_inputs j WHERE j.account_id=i.account_id
@@ -436,13 +460,13 @@ def analyze_one(db, *, clock=milliseconds, extract=None):
         if not r:
             return False
         pk = r["msg_pk"]
-        if not _current(db, r):
-            db.execute("UPDATE social_inputs SET state='ignored',valid=0,dirty=1 WHERE msg_pk=?", (pk,))
+        snapshot = _checked_context(db, r)
+        if snapshot is None:
             return True
-        payload = social_context.build(db, pk, _events(db, r))
+        payload, history = snapshot
         db.execute(
             "UPDATE social_inputs SET state='running',attempts=attempts+1,lease=? WHERE msg_pk=?",
-            (now + 120_000, pk),
+            (now + 240_000, pk),
         )
     try:
         facts = social_context.validate(payload, (extract or social_context.extract)(payload))
@@ -451,20 +475,59 @@ def analyze_one(db, *, clock=milliseconds, extract=None):
         # No raw model response or message text in logs. Local fallback is fact-only.
         facts = social_context.fallback(payload)
         engine = "fallback"
+    fact_engine = engine
+    try:
+        if engine == "fallback" or not payload["messages"][-1]["text"]:
+            plan = social_plan.fallback(payload, facts)
+            engine = "fallback" if engine == "fallback" else "filtered"
+        elif extract is not None and propose is None:
+            # Deterministic fixtures must never touch a configured cloud adapter.
+            plan = social_plan.fallback(payload, facts)
+        else:
+            plan = social_plan.validate(payload, facts, (propose or social_plan.propose)(payload, facts))
+            if plan == social_plan.fallback(payload, facts):
+                engine = "fallback"
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        subprocess.SubprocessError,
+        RecursionError,
+        OverflowError,
+    ):
+        plan = social_plan.fallback(payload, facts)
+        engine = "fallback"
     now = clock()
     with transaction(db):
         live = _input(db, pk)
         if live["state"] != "running" or live["attempts"] != r["attempts"] + 1:
             return True
-        if not _current(db, live):
-            db.execute("UPDATE social_inputs SET valid=0,dirty=1,state='ignored' WHERE msg_pk=?", (pk,))
-        elif not db.execute(
+        if not db.execute(
             f"SELECT 1 FROM social_inputs i WHERE i.msg_pk=? AND {READY}", (pk,)
-        ).fetchone() or payload != social_context.build(db, pk, _events(db, live)):
+        ).fetchone():
+            db.execute("UPDATE social_inputs SET state='queued' WHERE msg_pk=?", (pk,))
+            return True
+        current = _checked_context(db, live)
+        if current is None:
+            return True
+        if current != snapshot:
             db.execute("UPDATE social_inputs SET state='queued' WHERE msg_pk=?", (pk,))
         else:
             for fact in facts:
                 _apply(db, live, fact, now)
+            social_audit.record(
+                db,
+                live,
+                payload,
+                facts,
+                plan,
+                engine,
+                now,
+                mode="replay" if replay else "live",
+                history=history,
+                fact_engine=fact_engine,
+            )
             db.execute("UPDATE social_inputs SET state='done',engine=? WHERE msg_pk=?", (engine, pk))
     return True
 
@@ -571,6 +634,17 @@ def overview(db, person_id=None, limit=30):
     if not since:
         return result
     result["since_ms"] = int(since[0])
+    if social_audit.enabled(db):
+        result["audit"] = {
+            "enabled": True,
+            "path": "/audit",
+            "history_minutes": 45,
+            "max_messages": 20,
+            "mode": "observe_before_authorization",
+            "automatic_writes": False,
+        }
+        if person_id:
+            result["audit"]["recent"] = social_audit.summaries(db, person_id, limit=min(10, limit))
     stamp = db.execute("SELECT value FROM meta WHERE key='social_context_heartbeat'").fetchone()
     result["worker_alive"] = bool(stamp and 0 <= milliseconds() - int(stamp[0]) < 30000)
     result["model"] = "gpt-6-luna"

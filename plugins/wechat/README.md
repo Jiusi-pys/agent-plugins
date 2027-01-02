@@ -1,6 +1,6 @@
 # wechat
 
-通过本机 Beeper 查询微信会话和历史归档，预览并确认即时消息、预约和改期。本机微信跟进台按平级关系集合计算来信权限。仅有同学关系时按需通知，只有家人或伴侣的明确交代与确定约定才能自动成为本地计划。[双向事件与个人授权](docs/social-control.md)支持每 30 秒复查私聊、合并未回复来信、区分答复与活动约定。持续授权仅供本机模拟。Ubuntu 后台持续同步最近消息，每周全量读取并生成经恢复验证的 SQLite 备份。ChatGPT 通过 OpenAI 私有隧道接入。
+通过本机 Beeper 查询微信会话和历史归档，预览并确认即时消息、预约和改期。本机微信跟进台按平级关系集合计算来信权限。仅有同学关系时按需通知，只有家人或伴侣的明确交代与确定约定才能自动成为本地计划。[双向事件与个人授权](docs/social-control.md)支持每 30 秒复查私聊、合并未回复来信、区分答复与活动约定。[决策审计](docs/social-control.md#决策审计)支持对照实机和隔离回放，逐条核对双向语境、事件变化、动作、Hook 和未执行原因。持续授权仅供本机模拟。Ubuntu 后台持续同步最近消息，每周全量读取并生成经恢复验证的 SQLite 备份。ChatGPT 通过 OpenAI 私有隧道接入。
 
 本项目借鉴 [wechat-link](https://github.com/zaidiqiu/wechat-link) 的工具命名、无状态 MCP 和发送权限分离。独立实现，直接使用 [Beeper Server 的本地 HTTP API](https://developers.beeper.com/desktop-api/)。不部署 Cloudflare Worker，不自行处理 Matrix 登录或消息解密。微信 Cloud 接入仍依赖 Beeper 的云端微信桥。
 

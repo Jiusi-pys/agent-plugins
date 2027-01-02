@@ -3,13 +3,14 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+import test_social_actions as fixtures
 from starlette.testclient import TestClient
 
 from beeper_personal import social_grants as grants
 from beeper_personal import social_web as web
 from beeper_personal.followup_rules import intake_mode
 
-pytest_plugins = ("test_social_actions",)
+ctx = fixtures.ctx
 SCOPE = {"person_id": "p", "account_id": "wx", "chat_id": "c"}
 HOST = "100.77.88.99"
 URL = f"http://{HOST}:8766"

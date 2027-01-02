@@ -11,6 +11,7 @@ dir="$HOME/.config/systemd/user"
 p="$HOME/.hermes/profiles/social/scripts"
 test -r "$p/social_analyze.py"
 test -r "$p/social_extract.py"
+test -r "$p/social_plan.py"
 env -i HOME="$HOME" LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin SOCIAL_REPORT_ENABLED=1 /usr/bin/python3 -IB "$p/social_report.py" --health
 mkdir -p "$dir"
 cat >"$dir/beeper-personal-social-triage.service" <<EOF

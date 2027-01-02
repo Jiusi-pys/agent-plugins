@@ -1,7 +1,7 @@
 """Durable, ordered social decisions for verified single-chat arrivals only.
 
-The untrusted model receives no tools, recipient identifiers or history. It may
-select only the intersection of fixed routes and current user subscriptions.
+Consume the verified contextual proposal. Decisions never grant permission.
+Existing route subscriptions, frozen intake mode and notice checks still apply.
 """
 
 import json
@@ -243,7 +243,9 @@ def _handled(db, pk):
     ).fetchone()
 
 
-def decide_one(db, *, analyze=_analyze, clock=milliseconds):
+def decide_one(db, *, analyze=None, clock=milliseconds):
+    from . import social_audit
+
     now = clock()
     with transaction(db):
         job = db.execute(
@@ -255,8 +257,22 @@ def decide_one(db, *, analyze=_analyze, clock=milliseconds):
             return False
         pk, attempt = job["msg_pk"], job["attempts"] + 1
         initial = _data(db, job)
-        if initial is None:
+        if initial is None or _handled(db, pk):
             _finish(db, pk, now, "skipped")
+            return True
+        if analyze is None and social_audit.enabled(db):
+            decision = social_audit.approved_plan(db, job, initial[3])
+            if decision is None:
+                # Other DMs can proceed while the context worker finishes this turn.
+                db.execute("UPDATE social_triage SET next_ms=? WHERE msg_pk=?", (now + 1500, pk))
+                return True
+            if decision is False:
+                _finish(db, pk, now, "skipped")
+                return True
+            selected, reason = decision
+            if initial[4]["intake_mode"] == "planning":
+                process_message(db, pk, now, selected=selected)
+            _finish(db, pk, now, "decided", reason)
             return True
         db.execute(
             "UPDATE social_triage SET state='running',attempts=?,next_ms=? WHERE msg_pk=?",
@@ -264,7 +280,7 @@ def decide_one(db, *, analyze=_analyze, clock=milliseconds):
         )
     try:
         # No SQLite lock held during inference. No model-supplied text reaches Telegram.
-        routes, reason = validate(analyze(initial[4]), initial[3])
+        routes, reason = validate((analyze or _analyze)(initial[4]), initial[3])
     except (ValueError, TypeError, RecursionError, OverflowError, OSError, subprocess.SubprocessError):
         routes, reason = None, "none"
     with transaction(db):
@@ -294,6 +310,8 @@ def decide_one(db, *, analyze=_analyze, clock=milliseconds):
 
 
 def _notice(db, job, now):
+    from . import social_audit
+
     info = _data(db, job)
     if not info or info[2] or job["reason"] not in REASONS:
         return None
@@ -301,6 +319,16 @@ def _notice(db, job, now):
     pk = job["msg_pk"]
     if now - msg["ts"] > 6 * 3600000 or now < msg["ts"]:
         return None
+    # Contextual decisions skip the legacy classifier (zero attempts). Check
+    # their live evidence again on every delivery attempt, also for jobs that
+    # migrated mid-classification. A replay can never authorize delivery.
+    if job["attempts"] == 0 or (
+        social_audit.enabled(db)
+        and db.execute("SELECT 1 FROM social_audits WHERE mode='live' AND msg_pk=?", (pk,)).fetchone()
+    ):
+        decision = social_audit.approved_plan(db, job, options)
+        if not decision or decision[1] != job["reason"]:
+            return None
     if db.execute(
         """SELECT 1 FROM messages WHERE account_id=? AND chat_id=? AND is_sender=1
         AND deleted=0 AND ts>=? LIMIT 1""",
