@@ -67,6 +67,7 @@ nav button[aria-pressed=true] span{background:var(--tint)}
 .avatar{flex:none;display:grid;place-items:center;font-size:17px;width:39px;height:39px;border-radius:13px;background:#e9f0ee;color:#47665f;font-weight:600}
 .badge{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;font-size:12px;font-weight:500;line-height:1.55;border-radius:6px;white-space:nowrap;background:#edf2ef;color:#556d66}
 .classmate{background:#e8f1ff;color:#266293}.partner{background:#f6ebf5;color:#854e7c}
+.merchant{background:var(--hot);color:var(--amber)}.stranger{background:#eef2f0;color:#51665f}
 .family,.on{background:var(--tint);color:var(--green)}.warn{background:var(--hot);color:var(--amber)}
 #count{padding:10px 17px;border-top:1px solid var(--line);font-size:12px}
 .pad{padding:19px 24px}
@@ -86,6 +87,7 @@ label>input, label>select{margin-top:6px}
 .editor{display:grid;gap:15px}
 .fields{display:grid;gap:20px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:end}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
+#intake{display:flex;align-items:flex-start;gap:9px;line-height:1.65}
 .chip{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:38px;position:relative;border:1px solid #d6e3dc;border-radius:9px;padding:6px 13px;color:#36524d}
 .chip input,.toggle input{position:absolute;inset:0;margin:0;min-height:0;height:100%;opacity:0;cursor:pointer}
 .chip:has(:checked){background:var(--tint);border-color:#77b89f;color:#056347;font-weight:500}
@@ -224,6 +226,7 @@ footer{margin:14px 0 25px}
           </div>
           <fieldset><legend>主关系 <small>· 选一项</small></legend><div id="primary" class="chips"></div></fieldset>
           <fieldset><legend>额外标签 <small>· 可多选</small></legend><div id="extra" class="chips"></div></fieldset>
+          <div id="intake" role="status"></div>
           <div class="row spread mute-line">
             <label class="toggle"><span class="switch"><input id="muted" name="muted" type="checkbox" role="switch"></span>个人静默</label>
             <small id="muteNote"></small>
@@ -232,7 +235,7 @@ footer{margin:14px 0 25px}
         <div class="pad rule">
           <div class="row spread"><h3>事件订阅</h3><span id="summary" role="status" class="badge"></span></div>
           <div id="rules" class="rules">
-            <div class="rule-row"><span>来信事件</span><span>标签来源</span><span>个人例外</span><span>生效规则</span></div>
+            <div class="rule-row"><span>来信事件</span><span>标签来源</span><span>个人例外</span><span>自动跟进</span></div>
           </div>
           <small id="ruleNote"></small>
         </div>
@@ -246,7 +249,7 @@ footer{margin:14px 0 25px}
     </form>
   </div>
 </main>
-<footer class="row spread sub"><span>只管理本机跟进规则，不发送微信消息。</span><span>绑定后仅跟进新消息。</span></footer>
+<footer class="row spread sub"><span>只管理本机跟进规则，不发送微信消息。</span><span>仅处理新来信，历史消息可手动补记。</span></footer>
 </div>
 <div id="toast" role="status"></div>
 <dialog id="unsaved" aria-labelledby="dialogTitle">
@@ -270,6 +273,8 @@ const paths={
   classmate:'M2 9 12 4 22 9 12 14ZM6 11v6q6 5 12 0v-6M22 9v7',
   family:'M3 10 12 3l9 7v11h-6v-7H9v7H3Z',
   partner:'M12 21 4 13C-3 5 7 0 12 7 17 0 27 5 20 13Z',
+  merchant:'M4 11v10h16V11M2 10l2-7h16l2 7q-2 4-5 0-2 4-5 0-2 4-5 0-3 4-5 0ZM9 21v-6h6v6',
+  stranger:'M3 21q0-7 6-7t6 7M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 6a3 3 0 1 1 4 3q-1 1-1 2m0 4h.01',
   list:'M2 21q0-7 7-7t7 7M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 4a4 4 0 0 1 0 7m1 3q5 1 5 7'
 };
 function icon(id,size=16){
@@ -281,11 +286,13 @@ function icon(id,size=16){
   return s;
 }
 $('bind').prepend(icon('plus'));
-const primaryTags=['classmate','family','partner'];
+const primaryTags=['classmate','family','partner','merchant','stranger'];
 const mobile=matchMedia('(max-width:855px)');
 let catalogue, accounts=[], bound=[], unbound=[], current=null, mode='bound';
 let busy=false, dirty=false, initial='', toastTimer, leave;
 const tag=id=>catalogue.tags.find(t=>t.tag_id===id);
+const triageExcluded=tags=>tags.some(id=>tag(id)?.excludes_triage);
+const intakeMode=form=>triageExcluded(form.tags)?'excluded':tag(form.primary_tag)?.primary_mode || 'notify_only';
 const isMuted=tags=>tags.some(id=>Boolean(tag(id)?.muted));
 const muted=p=>p.muted || isMuted(p.tags);
 const accountName=id=>'账号 '+String(accounts.indexOf(id)+1).padStart(2,'0');
@@ -357,7 +364,9 @@ function drawList(preferred){
     const identity=p.identities.length===1 ? identityLabel(p.identities[0]) : accountLabels(p);
     const description=[identity,...p.tags.map(id=>tag(id)?.name)].filter(Boolean).join(' · ');
     const heading=span('row',node('strong','trim',p.alias || '未命名私聊'));
-    if(muted(p)) heading.append(span('badge warn','静默'));
+    if(p.intake_mode==='excluded') heading.append(span('badge warn','不分析'));
+    else if(p.intake_mode==='notify_only') heading.append(span('badge',muted(p)?'仅分析':'按需通知'));
+    else if(muted(p)) heading.append(span('badge warn','静默'));
     const btn=node('button','entry',avatar(p),span('grow',heading,note(description || '暂无可核对身份')),icon('next'));
     btn.type='button';
     btn.setAttribute('aria-pressed',String(chosen===p));
@@ -424,7 +433,7 @@ function edit(p){
   $('placeholder').hidden=Boolean(p);
   if(!p){
     const title=mode==='bound'?'选择联系人查看规则':'从已有微信私聊中选择';
-    const hint=mode==='bound'?'可以按标签或静默状态缩小名单。':'这里只显示有来信的微信私聊。选择并保存后才开始跟进。';
+    const hint=mode==='bound'?'可以按标签或静默状态缩小名单。':'这里只显示有来信的微信私聊。选择并保存后按标签处理新消息。';
     $('placeholder').replaceChildren(icon('list',42),node('strong','',title),note(hint));
     return;
   }
@@ -445,7 +454,7 @@ function edit(p){
     const select=node('select');
     select.name=event.event_id;
     select.setAttribute('aria-label',event.name+'个人例外');
-    select.append(new Option('跟随标签','inherit'),new Option('始终开启','on'),new Option('始终关闭','off'));
+    select.append(new Option('跟随标签','inherit'),new Option('个人开启','on'),new Option('个人关闭','off'));
     select.value=p.include.includes(event.event_id)?'on':p.exclude.includes(event.event_id)?'off':'inherit';
     rules.append(node('div','rule-row',span('',event.name),node('small','source'),select,span('result')));
   }
@@ -491,9 +500,16 @@ function preview(){
     control.parentElement.querySelector('svg').replaceWith(icon(control.checked?'check':'plus'));
   }
   const silent=muted(form);
+  const intake=intakeMode(form), excluded=intake==='excluded', planning=intake==='planning';
+  const policy=excluded?'不分析、不上报':planning?'按订阅自动跟进':silent?'仅分析':'按需通知';
+  $('intake').replaceChildren(span('badge '+(planning?'on':excluded?'warn':''),policy),note(
+    excluded?'商家或陌生人标签优先于其他设置，不自动跟进，仍可手动补记。':
+    planning?'仅主关系为家人或伴侣时，可自动建立待回复、待办或本地计划。':
+    '同学或未设主关系时不自动跟进。附加家人、伴侣标签或开启个人订阅也不会自动建立事项。'
+  ));
   const muteTag=isMuted(form.tags);
-  $('muteNote').textContent=muteTag?'静默标签生效。要恢复提醒，需同时取消标签和个人静默。':
-    silent?'继续记录事项，暂停模拟提醒。':'到期复核后仅在本机模拟提醒。';
+  $('muteNote').textContent=excluded?'静默不会改变排除范围。':muteTag?'静默标签生效，保留本地分析，不上报。':
+    silent?'继续本地分析，暂停上报与模拟提醒。':'重要来信可按需上报给本人。';
   const rows=$('rules').children;
   let count=0;
   catalogue.events.forEach((event,n)=>{
@@ -502,16 +518,18 @@ function preview(){
     select.classList.toggle('changed',select.value!=='inherit');
     row.querySelector('.source').textContent=rule.sources.map(id=>tag(id).name).join('、') || '无';
     const result=row.querySelector('.result');
-    if(rule.enabled){
-      count++;
+    if(rule.enabled) count++;
+    if(!planning) result.replaceChildren(note('不自动跟进'));
+    else if(rule.enabled){
       result.replaceChildren(node('strong','enabled',invalid?'请检查宽限':duration(rule.ms)),note(rule.source));
     }else result.replaceChildren(note(select.value==='off'?'个人关闭':'未订阅'));
   });
-  $('state').textContent=!current.person_id?'待绑定':dirty?'修改未保存':silent?'已静默':count?'已跟进':'未订阅';
-  $('state').className='badge '+(dirty || silent?'warn':current.person_id && count?'on':'');
-  $('summary').className='badge '+(silent?'warn':'on');
-  $('summary').textContent=(dirty || !current.person_id?'预览 · ':'')+count+' 项订阅'+(silent?' · 静默':'');
-  $('ruleNote').textContent='多个标签的订阅合并生效。个人例外优先，宽限依次采用个人设置、主关系和事件默认值。';
+  $('state').textContent=!current.person_id?'待绑定':dirty?'修改未保存':!planning?policy:silent?'已静默':count?'已跟进':'未订阅';
+  $('state').className='badge '+(dirty || silent || excluded?'warn':current.person_id && planning && count?'on':'');
+  $('summary').className='badge '+(planning?'on':'');
+  $('summary').textContent=(dirty || !current.person_id?'预览 · ':'')+count+' 项'+(planning?'订阅':'配置 · 不生效');
+  $('ruleNote').textContent=planning?'个人例外优先。确认安排可直接生成本地计划，不会写入外部日历。':
+    '订阅设置可以保留。仅主关系为家人或伴侣且无商家、陌生人标签时，才会用于自动建立事项。';
   $('hint').textContent=!form.primary_tag?'选择一项主关系后可保存。':dirty?'保存后生效，历史消息不回放。':'当前规则已保存';
   $('reset').disabled=!dirty || busy;
   $('save').disabled=!dirty || busy || !form.primary_tag;

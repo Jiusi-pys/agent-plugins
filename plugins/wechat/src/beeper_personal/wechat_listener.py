@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 from .archive import UPSERT, normalize, recent_cutoff
 from .beeper import BeeperError
+from .followup_rules import intake_mode
 
 LOG = logging.getLogger(__name__)
 
@@ -87,27 +88,52 @@ class WeChatInbox:
                 continue
             if row["ts"] < recent_cutoff(now) and not (row["deleted"] or row["edited_at"]):
                 continue
+            # Freeze the maximum authority before another arrival can block this chat.
+            mode = "excluded"
+            if row["is_sender"] == 0 and not row["deleted"] and not row["edited_at"]:
+                who = db.execute(
+                    "SELECT person_id FROM identities WHERE account_id=? AND sender_id=?",
+                    (row["account_id"], row["sender_id"]),
+                ).fetchone()
+                if who:
+                    mode = intake_mode(db, who[0])
+            elif row["is_sender"] == 1 and not row["deleted"] and not row["edited_at"]:
+                # A delayed outgoing commitment cannot upgrade a proposal on promotion.
+                peers = db.execute(
+                    """SELECT DISTINCT i.person_id FROM messages m
+                    JOIN identities i USING(account_id,sender_id)
+                    WHERE m.account_id=? AND m.chat_id=? AND m.is_sender=0 AND m.deleted=0
+                    AND i.enabled_since_ms<=? LIMIT 2""",
+                    (row["account_id"], row["chat_id"], row["ts"]),
+                ).fetchall()
+                if len(peers) == 1:
+                    mode = intake_mode(db, peers[0][0])
             db.execute(
-                """INSERT INTO message_work(msg_pk,change_key,source,enqueued_ms)
-                VALUES(?,?,?,?) ON CONFLICT DO NOTHING""",
+                """INSERT INTO message_work(msg_pk,change_key,source,enqueued_ms,received_mode)
+                VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING""",
                 (
                     row["msg_pk"],
                     _change(row),
                     "live" if data[:3] in self.notified else "catchup",
                     now * 1000,
+                    mode,
                 ),
             )
             self.notified.discard(data[:3])
 
     def process_one(self, api, now):
         from .followups import process_message
+        from .social_triage import defer
 
         row = self.db.execute(
             """SELECT m.*, w.change_key FROM message_work w JOIN messages m USING(msg_pk)
             JOIN chats c ON c.account_id=m.account_id AND c.id=m.chat_id JOIN accounts a
             ON a.account_id=c.account_id WHERE w.state='ready' AND coalesce(w.lease_until_ms,0)<=?
             AND c.catchup IS NULL AND c.active=1 AND c.kind='single' AND a.network='WeChat'
-            AND a.error IS NULL AND c.error IS NULL ORDER BY m.ts,m.id LIMIT 1""",
+            AND a.error IS NULL AND c.error IS NULL
+            AND NOT EXISTS (SELECT 1 FROM message_work earlier JOIN messages prev USING(msg_pk)
+              WHERE earlier.state='claimed' AND prev.account_id=m.account_id AND prev.chat_id=m.chat_id)
+            ORDER BY m.ts,m.id LIMIT 1""",
             (now,),
         ).fetchone()
         if not row:
@@ -132,6 +158,8 @@ class WeChatInbox:
                     self.db.execute(UPSERT, record)
                 current = self.db.execute("SELECT * FROM messages WHERE msg_pk=?", ident[:1]).fetchone()
                 if _eligible(self.db, current):
+                    if ident[1] == "initial" and defer(self.db, current, now):
+                        return True
                     process_message(self.db, row["msg_pk"], now)
                 self.db.execute(
                     "UPDATE message_work SET state='done',lease_until_ms=NULL WHERE msg_pk=? AND change_key=?",

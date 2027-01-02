@@ -132,6 +132,8 @@ class Queue:
             return [external(r) for r in rows]
 
     def preview(self, chat, text, when=None, edit=None):
+        if edit and edit["id"].startswith("wx."):
+            raise ValueError("此任务由微信授权页管理，请在原处取消后重新申请")
         if not text.strip() or len(text) > 4000:
             raise ValueError("文本不能为空，最多 4000 字符")
         due = parse_time(when) if when is not None else None
@@ -166,6 +168,15 @@ class Queue:
             result["requires_confirmation"] = True
             return result
 
+    def _enqueue(self, db, jid, account_id, chat_id, network, title, text, due, now, reason):
+        """Insert a confirmed job and its audit record in the caller's transaction."""
+        db.execute(
+            """INSERT INTO jobs(id,account_id,chat_id,network,title,text,due,created,
+            updated,state) VALUES(?,?,?,?,?,?,?,?,?,'queued')""",
+            (jid, account_id, chat_id, network, title, text, due, now, now),
+        )
+        self._event(db, jid, now, "queued", reason)
+
     def confirm(self, draft_id, allowed=None):
         with self.db(True) as db:
             now = self.now()
@@ -173,6 +184,8 @@ class Queue:
             if not d or (allowed is not None and d["network"] not in allowed):
                 raise ValueError("预览不存在或已过期")
             jid = d["job_id"]
+            if jid.startswith("wx."):
+                raise ValueError("微信授权任务不能通过普通草稿确认")
             if d["used"]:
                 return external(self._job(db, jid))
             if d["expires"] <= now or (d["due"] is not None and d["due"] <= now):
@@ -197,31 +210,28 @@ class Queue:
                 )
                 if result.rowcount != 1:
                     raise ValueError("原任务已变更或开始执行，请重新查询")
-                reason = "updated"
+                self._event(db, jid, now, "queued", "updated")
             else:
-                db.execute(
-                    """INSERT INTO jobs(id,account_id,chat_id,network,title,text,due,created,
-                    updated,state) VALUES(?,?,?,?,?,?,?,?,?,'queued')""",
-                    (
-                        jid,
-                        d["account_id"],
-                        d["chat_id"],
-                        d["network"],
-                        d["title"],
-                        d["text"],
-                        d["due"] or now,
-                        now,
-                        now,
-                    ),
+                self._enqueue(
+                    db,
+                    jid,
+                    d["account_id"],
+                    d["chat_id"],
+                    d["network"],
+                    d["title"],
+                    d["text"],
+                    d["due"] or now,
+                    now,
+                    "confirmed",
                 )
-                reason = "confirmed"
             db.execute("UPDATE drafts SET used=1,text='' WHERE draft_id=?", (draft_id,))
-            self._event(db, jid, now, "queued", reason)
             return external(self._job(db, jid))
 
     def cancel(self, job_id):
         with self.db(True) as db:
             job = self._job(db, job_id)
+            if job["id"].startswith("wx."):
+                raise ValueError("此任务由微信授权页管理，请在原处申请取消或撤销")
             if job["state"] == "cancelled":
                 return external(job)
             if job["state"] != "queued":
@@ -287,6 +297,11 @@ class Queue:
             now = self.now()
             if new == "sending" and not row["due"] <= now <= row["due"] + GRACE:
                 new, reason = "expired", "outside_delivery_window"
+            if new == "sending" and row["id"].startswith("wx."):
+                from .social_actions import delivery_authorized
+
+                if not delivery_authorized(db, row):
+                    new, reason = "expired", "wechat_authorization_invalid"
             result = db.execute(
                 """UPDATE jobs SET state=?,updated=?,reason=?,
                    pending_id=COALESCE(?,pending_id),message_id=?,next_check=?
@@ -330,6 +345,10 @@ class Queue:
             return True
         try:
             chat = api.resolve(row["account_id"], row["chat_id"])
+            if row["id"].startswith("wx."):
+                from .social_actions import verify_recipient
+
+                verify_recipient(self.path, row, api, chat)
         except Unavailable:
             if self.now() + 10 <= row["due"] + GRACE:
                 self.transition(row, "checking", "queued", "waiting_for_beeper")

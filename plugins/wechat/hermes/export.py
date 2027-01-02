@@ -1,5 +1,6 @@
 """Build the portable, management-only Hermes distribution from the shared skills."""
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -10,12 +11,27 @@ DEST = ROOT / "hermes/wechat"
 def files():
     manifest = json.loads((ROOT / "plugin.json").read_text())
     del manifest["extensions"]
-    manifest.update(version="1.2.0", description="查询微信本地归档，预览并确认联系人、规则与事项变更。")
+    manifest.update(description="查询微信本地归档，预览并确认联系人、规则与事项变更。")
     config = json.loads((ROOT / "mcp.json").read_text())
     config["mcpServers"]["wechat"]["args"] = [
         "-c",
         'exec "$HOME/projects/beeper-personal/scripts/run.sh" stdio-social',
     ]
+    # The long-lived gateway reconnects only when the stdio configuration changes.
+    src = ROOT / "src/beeper_personal"
+    revision = hashlib.sha256()
+    for name in (
+        "management_tools.py",
+        "followup_store.py",
+        "followup_rules.py",
+        "archive_schema.py",
+        "followups.py",
+        "social_triage.py",
+        "wechat_listener.py",
+        "migration.py",
+    ):
+        revision.update((src / name).read_bytes())
+    config["mcpServers"]["wechat"]["env"] = {"WECHAT_SOCIAL_REVISION": revision.hexdigest()[:16]}
     for filename, data in [("plugin.json", manifest), ("mcp.json", config)]:
         yield filename, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
     for skill in sorted((ROOT / "skills").glob("*/SKILL.md")):

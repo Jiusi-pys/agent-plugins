@@ -1,5 +1,6 @@
 """Upgrade this installation's existing dedicated social profile without replacing sessions."""
 
+import hashlib
 import os
 import shutil
 import tempfile
@@ -67,15 +68,30 @@ def main():
     servers["socialops"] = local(
         live / ".venv/bin/python",
         ["-I", "-B", p / "scripts/social_ops.py"],
-        ["social_health", "social_handbook"],
+        [
+            "social_health",
+            "social_handbook",
+            "social_capabilities",
+            "social_decisions",
+            "social_request",
+            "social_receipt",
+        ],
     )
+    # A tools-only change does not restart the existing stdio process on a live gateway.
+    servers["socialops"]["env"] = {
+        "SOCIAL_OPS_REVISION": hashlib.sha256((here / "profile/social_ops.py").read_bytes()).hexdigest()[
+            :16
+        ]
+    }
     for platform in ("cli", "local", "api_server", "telegram"):
         settings.setdefault("platform_toolsets", {})[platform] = [
             "clarify",
             "mcp-wechat",
             "mcp-socialops",
         ]
+    settings.setdefault("model", {})["default"] = "gpt-6-luna"
     agent = settings.setdefault("agent", {})
+    agent["reasoning_effort"] = "high"
     disabled = set(agent.get("disabled_toolsets", []))
     disabled.update(
         (
@@ -106,6 +122,8 @@ def main():
         p / "config.yaml": yaml.safe_dump(settings, allow_unicode=True, sort_keys=False).encode(),
         p / "SOUL.md": (here / "profile/SOUL.md").read_bytes(),
         p / "workspace/AGENTS.md": (here / "profile/AGENTS.md").read_bytes(),
+        p / "scripts/social_report.py": (here / "profile/social_report.py").read_bytes(),
+        p / "scripts/social_analyze.py": (here / "profile/social_analyze.py").read_bytes(),
         p / "scripts/social_ops.py": (here / "profile/social_ops.py").read_bytes(),
         p / "scripts/setup_telegram.py": (here / "setup_telegram.py").read_bytes(),
     }

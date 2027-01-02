@@ -45,6 +45,24 @@ async def check():
         if result.isError:
             raise RuntimeError("Cannot query local templates")
         rules = result.structuredContent
+        modes = {
+            "classmate": "notify_only",
+            "family": "planning",
+            "partner": "planning",
+            "merchant": "excluded",
+            "stranger": "excluded",
+        }
+        policy = rules["inbox_policy"]
+        if (
+            policy["primary_tag_modes"] != modes
+            or policy["default_mode"] != "notify_only"
+            or set(policy["exclusion_tags"]) != {"merchant", "stranger"}
+            or policy["secondary_tags_grant_planning"]
+            or policy["personal_includes_grant_planning"]
+            or not policy["manual_followups_allowed"]
+        ):
+            raise RuntimeError("Unexpected inbox permissions")
+        print("Verified relationship modes and manual follow-ups")
         print(len(found), "tools,", len(rules["tags"]), "tags,", len(rules["events"]), "event types")
 
 

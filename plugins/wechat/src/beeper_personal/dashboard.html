@@ -223,7 +223,7 @@ body:has(dialog[open]){overflow:hidden}
       <path d="M30 92v12m-6-6h12m124-81v10m-5-5h10" stroke="#64b69a" stroke-width="3" stroke-linecap="round"/>
     </svg>
     <h2>从第一位联系人开始</h2>
-    <p>从本机微信私聊中选择需要跟进的人。绑定后跟进新消息，历史消息可按需手动补记。</p>
+    <p>仅主关系为家人或伴侣时可自动建立本地事项。同学只按需通知。历史私聊可手动补记。</p>
     <div class="start"></div>
   </div>
   <div class="guide rule"></div>
@@ -287,7 +287,7 @@ const dialog = by('dialog');
 const pageSize = 100;
 const filters = {pending:'待办', reply:'待回复', task:'待行动', review:'待核对', history:'已归档'};
 const reasons = {
-  opened:'建立跟进', suggested:'建议一项行动', answered:'检测到本人答复', committed:'识别到承诺',
+  opened:'建立跟进', planned:'建立本地计划', suggested:'建议一项行动', answered:'检测到本人答复', committed:'识别到承诺',
   ambiguous_reply:'答复需要核对', source_changed:'来源消息已变化', source_removed:'来源消息已撤回或隐藏',
   outbound_changed:'本人消息已变化', policy_changed:'跟进规则已调整', manual:'手动补记',
   done:'标为完成', dismiss:'忽略或标记误报', snooze:'延后复核', reopen:'重新打开',
@@ -295,8 +295,8 @@ const reasons = {
   split:'拆出独立行动', split_from:'从原行动拆分建立'
 };
 const actors = {user:'本人',engine:'自动识别',reminders:'模拟提醒'};
-const relations = {classmate:'blue', family:'green', partner:'plum'};
-const kindName = item => item.kind==='reply' ? '待回复' : '待行动';
+const relations = {classmate:'blue', family:'green', partner:'plum', merchant:'amber', stranger:'gray'};
+const kindName = item => item.planned ? '本地计划' : item.kind==='reply' ? '待回复' : '待行动';
 const localStamp = ms => new Date(ms + 8*3600000).toISOString().slice(0,16);
 function date(ms, compact=false) {
   if (ms == null) return '未定时间';
@@ -308,7 +308,14 @@ let data, view='items', filter='pending', offset=0, focusItem=null, focusPerson=
 let searchText='', serial=0, writing=false, toastTimer;
 const person = id => data.people.find(p=>p.person_id===id);
 const tagName = id => data.tags.find(t=>t.tag_id===id)?.name || id;
-const muted = p => p?.muted || p?.tags.includes('silent');
+const triageExcluded = tags => data.tags.some(t=>t.excludes_triage && tags.includes(t.tag_id));
+const muted = p => p?.muted || data.tags.some(t=>t.muted && p?.tags.includes(t.tag_id));
+function intakeNote(mode,silent) {
+  if(mode==='excluded') return '商家或陌生人标签优先于其他设置，不分析、不上报，仍可手动补记。';
+  const local=mode==='planning'?'主关系为家人或伴侣，可按订阅自动建立待回复、待办和本地计划。':
+    '同学或未设主关系时不自动跟进，附加标签和个人订阅也不会自动生成事项。';
+  return local+(silent?'静默时保留本地分析，暂停上报与模拟提醒。':'重要来信可按需通知本人。');
+}
 function inheritance(event,tags) {
   if (!Array.isArray(event.tag_ids)) return '跟随标签';
   const sources=event.tag_ids.filter(id=>tags.includes(id));
@@ -406,7 +413,7 @@ function renderHealth() {
     const detail=ek.authorized?'识别到 '+ek.icloud_lists+' 个 iCloud 清单':'请在 Mac 上核对提醒事项权限';
     bridge.replaceChildren(box('head row spread',el('h3','','Apple 提醒事项'),pill(state,label)),
       box('pad',el('div','',detail),small('上次连接 '+date(ek.checked_ms,true)),
-        el('p','small','只读检查 · 不写入提醒')));
+        el('p','small',ek.ready?'可在私网控制页逐条批准真实提醒':'本地模拟继续运行 · 等待桥接就绪')));
   }
   const msgs=[];
   if (!h.online) msgs.push('同步尚未就绪，请核对最新聊天后再处理事项。');
@@ -592,7 +599,8 @@ function contactList() {
     rows.replaceChildren();
     for (const p of matches) {
       const info=span('',el('b','ellipsis',p.alias),el('small','ellipsis',p.tags.map(tagName).join(' · ') || '未设置标签'));
-      rows.append(entry(p,info,muted(p)?pill('已静默','amber'):icon('right'),selected===p,()=>{focusPerson=p.person_id; profile(p);}));
+      const flag=p.intake_mode==='excluded'?pill('不分析','amber'):p.intake_mode==='notify_only'?pill(muted(p)?'仅分析':'按需通知'):muted(p)?pill('已静默','amber'):icon('right');
+      rows.append(entry(p,info,flag,selected===p,()=>{focusPerson=p.person_id; profile(p);}));
     }
     if (!matches.length) rows.append(blank(data.people.length?'没有匹配的联系人':'尚未绑定联系人',''));
     if (selected) profile(selected);
@@ -607,13 +615,13 @@ function profile(p) {
   const badges=box('row');
   if (p.primary_tag) badges.append(pill(tagName(p.primary_tag)+' · 主关系',relations[p.primary_tag]));
   for (const t of p.tags) if (t!==p.primary_tag) badges.append(pill(tagName(t)));
-  heading.append(badges,box('banner '+(muted(p)?'amber':'green'),icon('bell'),
-    muted(p)?'静默中，保留本地跟进事项。':'已开启跟进，到期仅在本机模拟提醒。'));
-  const rules=box('pad rule stack',el('h3','','个人规则'),
+  const planning=p.intake_mode==='planning';
+  heading.append(badges,box('banner '+(planning && !muted(p)?'green':'amber'),icon('bell'),intakeNote(p.intake_mode,muted(p))));
+  const rules=box('pad rule stack',el('h3','',planning?'个人规则':'保存的订阅 · 不自动跟进'),
     box('row spread',span('small','回复宽限'),span('',p.wait_minutes==null?'跟随关系模板':p.wait_minutes+' 分钟')));
   for (const e of data.events) {
     const enabled=p.include.includes(e.event_id), blocked=p.exclude.includes(e.event_id);
-    rules.append(box('row spread',span('',e.name),enabled?pill('个人开启','green'):blocked?pill('个人关闭','amber'):pill(inheritance(e,p.tags))));
+    rules.append(box('row spread',span('',e.name),enabled?pill('个人开启',planning?'green':''):blocked?pill('个人关闭','amber'):pill(inheritance(e,p.tags))));
   }
   const fix=box('pad rule stack',el('h3','','补记事项'),small('从这位联系人的历史私聊中选择一条消息，手动添加待回复或待行动。'),
     box('row',button('补记漏报',()=>manualForm(p),'primary','add')));
@@ -749,7 +757,7 @@ function personForm(p) {
   });
   body.append(field('联系人别名',alias),box('split',field('主关系标签',primary),field('个人宽限（分钟）',wait)),
     el('fieldset','',el('legend','','额外标签 · 可多选'),others),
-    el('label','choice',mute,'个人静默，保留事项并暂停提醒'));
+    el('label','choice',mute,'个人静默，暂停上报与模拟提醒'));
   const exceptions=el('details','',el('summary','','个人订阅例外'));
   exceptions.open=Boolean(p?.include.length || p?.exclude.length);
   const fields=box('stack',small('标签订阅会合并。可为此人单独开启或关闭某类事件。'));
@@ -760,17 +768,23 @@ function personForm(p) {
     return control;
   });
   const selectedTags=()=>[primary.value,...options.filter(c=>c.checked && c.value!==primary.value).map(c=>c.value)];
+  const note=span('');
+  const warning=box('banner amber',icon('bell'),note);
+  body.append(warning);
   const syncTags=()=>{
     for (const check of options) check.parentElement.hidden=check.value===primary.value;
     const tags=selectedTags();
+    const mode=triageExcluded(tags)?'excluded':data.tags.find(t=>t.tag_id===primary.value)?.primary_mode || 'notify_only';
+    warning.className='banner '+(mode==='planning'?'green':'amber');
+    note.textContent=intakeNote(mode,muted({tags,muted:mute.checked}));
     subscriptions.forEach((s,i)=>{
       s.parentElement.querySelector('small').textContent=inheritance(data.events[i],tags);
     });
   };
-  primary.onchange=others.onchange=syncTags;
+  primary.onchange=others.onchange=mute.onchange=syncTags;
   syncTags();
   exceptions.append(fields);
-  body.append(exceptions,small('静默标签也会暂停提醒。保存不会回放历史私聊。'));
+  body.append(exceptions,small('保存不会回放历史私聊。手动补记不受自动跟进范围限制。'));
   const submit=modal(p?'编辑联系人规则':'添加联系人',body,p?'保存规则':'绑定联系人',()=>{
     if (!p && !candidate) throw new Error('请选择一位历史私聊联系人。');
     if (!alias.value.trim()) throw new Error('请填写联系人别名。');

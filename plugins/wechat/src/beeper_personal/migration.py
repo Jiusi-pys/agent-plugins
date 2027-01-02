@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .archive_schema import EXTENSIONS, MESSAGES, SCHEMA, VERSION
+from .archive_schema import EXTENSIONS, MESSAGES, SCHEMA, TRIAGE_GROUPS, VERSION
 
 BUSINESS_TABLES = (
     "message_work",
@@ -103,6 +103,46 @@ def _create(db):
     db.execute(f"PRAGMA user_version={VERSION}")
 
 
+def _ensure_groups(db):
+    """Add missing V2 group definitions only. Never rename a tag or change any assignments."""
+    tags = dict(db.execute("SELECT tag_id,name FROM tags"))
+    if TRIAGE_GROUPS.items() <= tags.items():
+        return
+    db.executemany(
+        "INSERT INTO tags(tag_id,name) VALUES(?,?) ON CONFLICT DO NOTHING",
+        TRIAGE_GROUPS.items(),
+    )
+    tags = dict(db.execute("SELECT tag_id,name FROM tags"))
+    if not TRIAGE_GROUPS.items() <= tags.items():
+        raise RuntimeError("An existing tag conflicts with the merchant or stranger group")
+
+
+def _ensure_plan(db):
+    row = db.execute("SELECT handler,params_json FROM actions WHERE action_id='task.plan'").fetchone()
+    if row:
+        if tuple(row) != ("open_plan", "{}"):
+            raise RuntimeError("Existing task.plan definition conflicts with local planning")
+        # A user may have deliberately removed the association.
+        return
+    db.execute("INSERT OR IGNORE INTO actions VALUES('task.plan','open_plan','{}')")
+    db.execute("""INSERT OR IGNORE INTO event_actions SELECT event_id,'task.plan'
+        FROM event_defs WHERE event_id='plan_confirm'""")
+
+
+def ensure_received_mode(db):
+    """Existing queued messages have no evidence of planning permission at receipt."""
+    for table in ("message_work", "social_triage"):
+        query = f"PRAGMA table_info({table})"
+        columns = {r[1] for r in db.execute(query)}
+        if columns and "received_mode" not in columns:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            if "received_mode" not in {r[1] for r in db.execute(query)}:
+                db.execute(
+                    f"ALTER TABLE {table} ADD COLUMN received_mode TEXT NOT NULL DEFAULT 'notify_only'"
+                )
+
+
 def initialize(db):
     """Open a current archive or create a new one. Never rebuild existing user data here."""
     if _empty(db):
@@ -111,10 +151,17 @@ def initialize(db):
             if _empty(db):  # Another new worker might have initialized it while we waited.
                 _create(db)
     _require_current(db)
+    with db:
+        _ensure_groups(db)
+        _ensure_plan(db)
+        ensure_received_mode(db)
 
 
 def business_counts(db):
-    return {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in BUSINESS_TABLES}
+    tables = BUSINESS_TABLES
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='social_triage'").fetchone():
+        tables += ("social_triage",)
+    return {name: db.execute(f"SELECT count(*) FROM {name}").fetchone()[0] for name in tables}
 
 
 def verify(db):
@@ -182,6 +229,9 @@ def migrate(path, legacy_path=None):
             elif _version(db) != VERSION:
                 _upgrade(db)
             _require_current(db)
+            _ensure_groups(db)
+            _ensure_plan(db)
+            ensure_received_mode(db)
             if legacy_path is not None:
                 _receipts(db)
             verify(db)

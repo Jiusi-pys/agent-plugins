@@ -1,6 +1,7 @@
 """SQLite schema for a unified local archive and personal follow-ups."""
 
 VERSION = 2
+TRIAGE_GROUPS = {"merchant": "商家", "stranger": "陌生人"}
 
 BASE = """
 CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);
@@ -43,6 +44,7 @@ CREATE TABLE message_work(
   msg_pk INTEGER NOT NULL REFERENCES messages, change_key TEXT NOT NULL,
   source TEXT NOT NULL CHECK(source IN ('live','catchup')),
   enqueued_ms INTEGER NOT NULL, lease_until_ms INTEGER,
+  received_mode TEXT NOT NULL DEFAULT 'notify_only',
   state TEXT NOT NULL DEFAULT 'ready' CHECK(state IN ('ready','claimed','done','review')),
   PRIMARY KEY(msg_pk,change_key)
 );
@@ -253,6 +255,7 @@ CREATE TABLE reminder_links(
 -- 6. 可删去的示例模板。无真实联系人、无发送权限，处理器名称只供设计参考。
 INSERT INTO tags(tag_id,name,muted) VALUES
   ('classmate','同学',0),('family','家人',0),('partner','伴侣',0),
+  ('merchant','商家',0),('stranger','陌生人',0),
   ('course_team','课程小组',0),('shared_plans','共同安排',0),('silent','静默',1);
 INSERT INTO event_defs(event_id,matcher,default_wait_ms) VALUES
   ('reply_needed','direct_question',7200000),
@@ -278,12 +281,14 @@ INSERT INTO actions(action_id,handler,params_json) VALUES
   ('task.suggest_arrival','suggest_task','{"category":"arrival"}'),
   ('task.suggest_errand','suggest_task','{"category":"errand"}'),
   ('task.open','open_task','{}'),
+  ('task.plan','open_plan','{}'),
   ('reply.close','close_reply','{}'),
   ('phone.ensure','ensure_reminder','{"mode":"simulate"}'),
   ('phone.accept','sync_completion','{}');
 INSERT INTO event_actions VALUES
   ('reply_needed','reply.open'),('material_request','reply.open'),
   ('material_request','task.suggest_material'),('plan_confirm','reply.open'),
+  ('plan_confirm','task.plan'),
   ('check_in','reply.open'),('check_in','task.suggest_arrival'),
   ('errand_request','reply.open'),('errand_request','task.suggest_errand'),
   ('commitment','task.open'),('reply_seen','reply.close'),

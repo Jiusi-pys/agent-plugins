@@ -113,6 +113,24 @@ def test_relationships_view_does_not_read_tasks_and_prevents_stale_saves(archive
 
         state = get()
         assert set(state) == {"people", "events", "tags", "candidates"}
+        assert {t["tag_id"] for t in state["tags"] if t["excludes_triage"]} == {"merchant", "stranger"}
+        assert {t["tag_id"] for t in state["tags"] if t["primary_mode"] == "planning"} == {
+            "family",
+            "partner",
+        }
+        for page in (result.text, client.get("/").text):
+            assert all(
+                word in page
+                for word in (
+                    "merchant",
+                    "stranger",
+                    "不自动跟进",
+                    "excludes_triage",
+                    "notify_only",
+                    "intake_mode",
+                    "本地计划",
+                )
+            )
         assert next(t for t in state["tags"] if t["tag_id"] == "silent")["muted"] == 1
         assert "text" not in state["candidates"][0] and len(state["candidates"]) == 1
         reply = next(e for e in state["events"] if e["event_id"] == "reply_needed")
@@ -124,4 +142,25 @@ def test_relationships_view_does_not_read_tasks_and_prevents_stale_saves(archive
         assert save(person_id=pid, rule_version=old, alias="过期提交").status_code == 400
         current = get()["people"][0]
         assert current["alias"] == "新朋友" and current["muted"] and current["rule_version"] != old
+        assert current["intake_mode"] == "planning"
         assert client.get("/api/state").json()["people"] == get()["people"]
+        assert (
+            save(
+                person_id=pid,
+                rule_version=current["rule_version"],
+                primary_tag="classmate",
+                tags=["family"],
+                include=["plan_confirm"],
+            ).status_code
+            == 200
+        )
+        current = get()["people"][0]
+        assert current["intake_mode"] == "notify_only"
+        for group in ("merchant", "stranger"):
+            assert (
+                save(person_id=pid, rule_version=current["rule_version"], primary_tag=group).status_code
+                == 200
+            )
+            current = get()["people"][0]
+            assert current["primary_tag"] == group and current["tags"] == [group]
+            assert current["intake_mode"] == "excluded"

@@ -1,5 +1,5 @@
 [Unit]
-Description=WeChat EventKit private availability check (aggregates only)
+Description=WeChat EventKit private preview and one-shot reminder delivery
 After=beeper-personal-sync.service
 
 [Service]

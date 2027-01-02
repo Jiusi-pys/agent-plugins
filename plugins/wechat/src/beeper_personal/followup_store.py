@@ -7,6 +7,8 @@ import time
 import uuid
 from contextlib import closing, contextmanager
 
+from .archive_schema import TRIAGE_GROUPS
+from .followup_rules import PLANNING_RELATIONS, intake_mode
 from .followups import operate, refresh_policy, revise
 from .wechat_listener import transaction
 
@@ -17,7 +19,30 @@ EVENTS = {
     "check_in": "报平安",
     "errand_request": "帮忙办事",
 }
-RELATIONS = ("classmate", "family", "partner")
+RELATIONS = ("classmate", "family", "partner", *TRIAGE_GROUPS)
+INBOX_POLICY = {
+    "scope": "bound_wechat_single",
+    "primary_tag_modes": {
+        tag: "excluded"
+        if tag in TRIAGE_GROUPS
+        else "planning"
+        if tag in PLANNING_RELATIONS
+        else "notify_only"
+        for tag in RELATIONS
+    },
+    "default_mode": "notify_only",
+    "exclusion_tags": sorted(TRIAGE_GROUPS),
+    "exclusion_scope": "any_tag",
+    "secondary_tags_grant_planning": False,
+    "personal_includes_grant_planning": False,
+    "manual_followups_allowed": True,
+    "muted": {"preserves_local_analysis": True, "report_allowed": False},
+    "modes": {
+        "planning": {"analyze": True, "may_report": True, "auto_create": ["reply", "task", "plan"]},
+        "notify_only": {"analyze": True, "may_report": True, "auto_create": []},
+        "excluded": {"analyze": False, "may_report": False, "auto_create": []},
+    },
+}
 FILTERS = {
     "pending": "f.state='pending'",
     "reply": "f.state='pending' AND f.kind='reply'",
@@ -36,6 +61,8 @@ INBOUND = """ FROM messages m JOIN accounts a USING(account_id)
     AND m.kind NOT IN ('NOTICE','REACTION') AND length(trim(m.sender_id))>0"""
 ITEM = """SELECT f.followup_id, f.person_id,f.kind,f.state,f.stage,f.event_id,
     f.opened_ms,f.due_ms,f.wake_ms,f.revision,p.alias,r.sync_state,
+    EXISTS(SELECT 1 FROM followup_history h WHERE h.followup_id=f.followup_id
+             AND h.revision=1 AND h.reason_code='planned') AS planned,
     EXISTS(SELECT 1 FROM followup_history h WHERE h.followup_id=f.followup_id
              AND h.revision=f.revision AND h.reason_code='merged') AS merged,
     (SELECT substr(m.text,1,72) FROM followup_messages l JOIN messages m USING(msg_pk)
@@ -76,8 +103,9 @@ def _list(db, sql, args=()):
 def _item(row):
     item = dict(row)
     item["merged"] = bool(item["merged"])
+    item["planned"] = bool(item["planned"])
     item["reminded"] = item.pop("sync_state") == "simulated" and item["state"] == "pending"
-    heading = EVENTS.get(item["event_id"], "手动补记")
+    heading = "本地计划" if item["planned"] else EVENTS.get(item["event_id"], "手动补记")
     preview = item.pop("preview")
     item["title"] = heading + (" · " + preview if preview else "")
     return item
@@ -144,6 +172,7 @@ def _person(db, row):
     }
     # Optimistic concurrency shared by the main board and the dedicated editor.
     info["rule_version"] = hashlib.sha256(json.dumps(info, sort_keys=True).encode()).hexdigest()
+    info["intake_mode"] = intake_mode(db, person)
     return info
 
 
@@ -176,6 +205,12 @@ def relationships(db):
                 "event_id": event_id,
                 "name": name,
                 "tag_ids": list(waits),
+                "actions": _list(
+                    db,
+                    "SELECT action_id,handler FROM event_actions JOIN actions USING(action_id) "
+                    "WHERE event_id=? ORDER BY action_id",
+                    (event_id,),
+                ),
                 "default_wait_ms": default,
                 "tag_wait_ms": waits,
             }
@@ -183,7 +218,14 @@ def relationships(db):
     return {
         "people": [_person(db, row) for row in db.execute("SELECT * FROM people ORDER BY rowid")],
         "candidates": candidates,
-        "tags": _list(db, "SELECT tag_id,name,muted FROM tags ORDER BY rowid"),
+        "tags": [
+            {
+                **tag,
+                "excludes_triage": tag["tag_id"] in TRIAGE_GROUPS,
+                "primary_mode": INBOX_POLICY["primary_tag_modes"].get(tag["tag_id"]),
+            }
+            for tag in _list(db, "SELECT tag_id,name,muted FROM tags ORDER BY rowid")
+        ],
         "events": events,
     }
 
@@ -257,7 +299,10 @@ def save_person(db, body, now):
         wait is not None and (type(wait) is not int or not 1 <= wait <= 10080)
     ):
         raise ValueError("请选择主关系，宽限时间为 1 至 10080 分钟")
-    tags = _choices(body, "tags", {t[0] for t in db.execute("SELECT tag_id FROM tags")}) | {primary}
+    available = {t[0] for t in db.execute("SELECT tag_id FROM tags")}
+    if primary not in available:
+        raise ValueError("请先重启本机归档服务以加载新的主关系标签")
+    tags = _choices(body, "tags", available) | {primary}
     include = _choices(body, "include", EVENTS)
     exclude = _choices(body, "exclude", EVENTS)
     if include & exclude:
@@ -328,12 +373,12 @@ def manual(db, body, now):
         ORDER BY event_id='reply_needed' DESC,event_id LIMIT 1""",
         (person,),
     ).fetchone()
-    if not event:
-        raise ValueError("请先开启至少一项来信订阅")
+    # Explicit additions are independent of automatic intake and never enable a subscription.
+    event_id = event[0] if event else "reply_needed"
     fid = db.execute(
         """INSERT INTO followups(account_id,chat_id,person_id,origin_key,event_id,kind,opened_ms,due_ms)
         VALUES(?,?,?,?,?,?,?,?)""",
-        (*msg, person, f"manual:{pk}:{kind}", event[0], kind, now, due),
+        (*msg, person, f"manual:{pk}:{kind}", event_id, kind, now, due),
     ).lastrowid
     db.execute("INSERT INTO followup_messages(followup_id,msg_pk) VALUES(?,?)", (fid, pk))
     db.execute("INSERT INTO followup_history VALUES(?,1,'pending','manual',?,'user')", (fid, now))

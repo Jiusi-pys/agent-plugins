@@ -1,0 +1,890 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="same-origin">
+<title>社交管家</title>
+<style nonce="__NONCE__">
+:root{--ink:#18332f;--sub:#5c726f;--line:#dce7e3;--green:#066f55;--soft:#e2f5eb;--wash:#f4f7f6;--gold:#955013;--radius:15px}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--wash);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+h1,h2,h3,p,ol,ul,dl,dd{margin:0}
+h1{font-size:26px;line-height:1.45;letter-spacing:.02em}
+h2{font-size:18px}h3{font-size:15px}
+small,.sub{color:var(--sub);font-size:13px}
+code,.mono{font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;color:#56726b}
+button,a,select,summary,input[type=checkbox]{cursor:pointer}
+a{color:var(--green);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:4px}
+button,input,select,textarea{font:inherit;min-width:0;min-height:39px;color:inherit;background:white;border-radius:9px;border:1px solid #cfddd7;padding:8px 12px}
+input,textarea{width:100%}
+textarea{resize:vertical}
+input[type=checkbox]{accent-color:var(--green);margin:0;width:17px;height:17px;min-height:0;flex:none}
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;font-weight:500}
+button:hover:not(:disabled),select:hover{background:#eef8f3;border-color:#91bbaa}
+button:disabled{opacity:.48;cursor:default}
+.primary{background:var(--green);border-color:var(--green);color:white}
+.primary:hover:not(:disabled){background:#095640;border-color:#095640}
+.ghost{border:none;background:transparent;color:var(--green);padding:6px 9px}
+svg{display:block;flex:none}
+:focus-visible{outline:3px solid #48c7a2;outline-offset:2px}
+[hidden]{display:none!important}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.stack{display:grid;gap:14px}
+.row>*,.stack>*{min-width:0}
+.spread{justify-content:space-between}
+.grow{flex:1;min-width:0}
+.clip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{font-size:12px;line-height:1.6;padding:3px 9px;border-radius:7px;display:inline-flex;align-items:center;gap:5px;background:#edf2ef;color:#546e65;white-space:nowrap}
+.green,.users{color:#076b4e;background:#e2f6eb}
+.blue,.events{color:#255c96;background:#e8f1fd}
+.purple,.actions{color:#714aad;background:#f1ebff}
+.gold,.hooks{color:#96530c;background:#fff1d9}
+.red{color:#a83938;background:#ffeded}
+.shell{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:100dvh}
+aside{position:sticky;top:0;height:100dvh;display:flex;flex-direction:column;gap:26px;padding:27px 16px 20px;background:white;border-right:1px solid var(--line);overflow:auto}
+.brand{display:flex;align-items:center;gap:12px;padding:0 9px;color:var(--ink);font-size:19px;font-weight:700}
+.brand:hover{text-decoration:none}
+.mark{width:40px;height:40px;border-radius:13px;background:var(--green);color:white;display:grid;place-items:center}
+nav{display:grid;gap:5px}
+nav a{display:flex;align-items:center;gap:12px;padding:12px;border-radius:10px;color:#435d58;font-size:15px;font-weight:500}
+nav a[aria-current=page]{color:var(--green);background:var(--soft);font-weight:600}
+nav a:hover{text-decoration:none;background:#eff6f3}
+nav a small{font-size:12px;font-weight:400;margin-left:auto;color:inherit}
+nav a:last-child{margin-top:17px;position:relative}
+nav a:last-child:before{content:"";position:absolute;inset:-11px 0 auto;border-top:1px solid var(--line)}
+.local{margin-top:auto;padding:13px 10px 0;border-top:1px solid var(--line);font-size:13px;color:var(--sub)}
+main{width:min(100%,1440px);margin:0 auto;padding:30px clamp(20px,3.2vw,55px) 32px;min-width:0}
+header{margin-bottom:22px}
+header p{margin-top:5px;color:var(--sub)}
+header .row{gap:8px}
+.panel{background:white;border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 2px 4px #192b2004;min-width:0}
+.pad{padding:20px 22px}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:18px}
+.metric{display:flex;align-items:center;gap:14px;padding:19px;position:relative;color:inherit}
+.metric:hover{border-color:#adcabe;text-decoration:none}
+.metric b{display:block;font-size:25px;letter-spacing:-.02em;line-height:1.35}
+.metric>svg{color:#8fa69e;margin-left:auto}
+.tile{display:grid;place-items:center;width:43px;height:43px;border-radius:13px;flex:none;font-size:17px;font-weight:600}
+.toolbar{border-bottom:1px solid var(--line);padding:16px 19px}
+.search{display:block;position:relative;flex:1 1 260px;max-width:460px}
+.search input{padding-left:38px;background:#f8faf9}
+.search svg{position:absolute;top:50%;left:12px;transform:translateY(-50%);color:var(--sub)}
+.filters{display:flex;flex-wrap:wrap;gap:8px}
+.filters select{max-width:210px}
+.empty{display:grid;align-content:center;justify-items:center;text-align:center;gap:8px;min-height:208px;padding:28px 16px;color:var(--sub)}
+.empty strong{font-size:16px;color:var(--ink);font-weight:500}
+.empty svg{color:#76a596;margin-bottom:6px}
+#status{padding:12px 16px;border-radius:10px;margin-bottom:16px}
+.pager{padding:11px 18px;border-top:1px solid var(--line)}
+.pager button{min-height:34px;padding:5px 9px}
+.entry+.entry{border-top:1px solid var(--line)}
+.entry summary{list-style:none;padding:16px 20px;display:flex;gap:14px;align-items:center}
+summary::-webkit-details-marker{display:none}
+.entry summary:hover,.entry[open] summary{background:#f4faf7}
+.entry[open] summary{box-shadow:inset 3px 0 var(--green)}
+.entry[open] summary>svg:last-child{transform:rotate(180deg)}
+.entry summary>svg:last-child{color:#728b84;margin-left:auto}
+.entry summary b{font-size:15px;font-weight:600}
+.entry summary small,.entry summary code{display:block;margin-top:3px}
+.detail{padding:19px 22px;background:#fbfdfc;border-top:1px solid #e6efeb}
+.details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 24px}
+dt{font-size:13px;color:var(--sub);margin-bottom:4px}
+dd{white-space:pre-wrap}
+.pills{gap:6px}
+.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:21px}
+.flow>*{min-width:0}
+.flow-header{padding:12px 54px 12px 20px;background:#f7f9f8;border-bottom:1px solid var(--line);color:var(--sub);font-size:13px}
+.flow .step{position:relative;padding-right:5px}
+.step>svg{position:absolute;right:-19px;top:calc(50% - 8px);color:#96b2a8}
+.step .badge{display:none}
+.dot{width:7px;height:7px;display:inline-block;border-radius:50%;background:currentColor}
+.foot{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--sub);margin-top:18px;font-size:12px}
+dialog{color:inherit;width:min(560px,94vw);max-height:90dvh;border:0;box-shadow:0 16px 55px #0b2c2929;border-radius:16px;padding:22px}
+dialog::backdrop{background:#173e3866}
+dialog .buttons{justify-content:flex-end;margin-top:6px}
+dialog .review{max-height:49dvh;overflow:auto;background:#f6f9f7;padding:16px;border-radius:12px}
+body:has(dialog[open]){overflow:hidden}
+.control-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr);gap:16px;align-items:start}
+.control-grid .stack{align-content:start}
+#pendingArea{grid-column:1}
+.form-column{grid-column:2;grid-row:1 / 3}
+#activityArea{grid-column:1}
+#apple+.panel{margin-top:16px}
+.block{border-top:1px solid var(--line);padding-top:14px;min-width:0}
+.block h3{font-size:16px}
+.fields label{display:grid;gap:5px}
+.fields select{max-width:100%;width:100%}
+.callout{padding:11px 13px;border-radius:10px;font-size:13px}
+.warning{color:#8d4910}
+.request{scroll-margin:18px;border:1px solid var(--line);border-radius:12px;padding:16px}
+.request.focus{border-color:#409d7f;box-shadow:0 0 0 3px var(--soft)}
+.request .primary{min-width:98px}
+.text{border-radius:8px;padding:12px 14px;background:#f3f6f4;white-space:pre-wrap;unicode-bidi:plaintext;max-width:100%}
+dialog .text{background:white}
+.detail .flow{border-top:1px solid var(--line);padding-top:10px}
+.detail .flow+.flow{margin-top:8px}
+.detail .flow>div{font-size:13px;align-self:center}
+.flow a{display:block}
+.more{font-size:13px}
+.buttons{justify-content:flex-end}
+@media(max-width:1190px){
+  .shell{grid-template-columns:182px minmax(0,1fr)}
+  aside{padding-inline:10px}.brand{gap:9px;font-size:18px}
+  nav a small{display:none}
+  .metric{padding:14px;gap:10px}.metric b{font-size:23px}
+  .tile{width:37px;height:37px;border-radius:11px}
+  .control-grid{grid-template-columns:minmax(0,1.2fr) minmax(284px,1fr)}
+  .pad{padding:16px}
+}
+@media(max-width:960px){
+  .shell{display:block}
+  aside{position:static;height:auto;gap:10px;border:0;border-bottom:1px solid var(--line);padding:13px 3vw 0}
+  .brand{padding:0;gap:9px}.mark{width:34px;height:34px;border-radius:11px}.mark svg{width:24px}
+  .local{margin:0;padding:0;border:0;position:absolute;right:3vw;top:20px}
+  nav{display:flex;overflow:auto;gap:6px;padding-bottom:8px}
+  nav a{padding:9px 11px;white-space:nowrap;font-size:14px;gap:7px}
+  nav a:last-child{margin:0}nav a:last-child:before{content:none}
+  main{padding:20px 3vw}
+  h1{font-size:23px}
+  .metrics{gap:10px}
+}
+@media(max-width:740px){
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .control-grid{grid-template-columns:1fr}
+  .form-column{grid-column:1;grid-row:auto}
+  .flow-header{display:none}
+  .flow{grid-template-columns:1fr;gap:4px}
+  .flow .step{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;position:relative}
+  .step .badge{display:inline-flex;min-width:52px;justify-content:center}
+  .step>svg,.step code{display:none!important}
+  .step b{flex:1}
+  .step small{margin-left:auto}
+  .detail .flow{gap:6px}
+  .entry summary{padding:13px 14px;gap:8px}
+  .entry summary .tile{display:none}
+  .entry summary b{font-size:14px}
+  .detail,.pad{padding:14px}
+  .toolbar{padding:12px}
+  .search{max-width:none}
+  .filters{width:100%}
+  .filters select{flex:1;max-width:100%}
+  .details{gap:10px 15px}
+  header{margin-bottom:15px}
+  header>div:first-child{flex:1 1 240px}
+  .metric>svg{display:none}
+  .request{padding:13px}
+  .request .buttons button{flex:1}
+  .foot{gap:4px}
+  dialog{padding:16px}
+}
+@media(max-width:450px){
+  .stack{gap:11px}
+  .metric{padding:11px}
+  .metric b{font-size:20px}
+  .metric .tile{width:32px;height:32px}
+  .metric small{font-size:12px}
+  .flow .step small{display:none}
+  .entry summary>.badge{white-space:normal;max-width:82px}
+  header>div:first-child{flex-basis:100%}
+  header>.row{width:100%;justify-content:space-between}
+  .filters select{flex-basis:120px}
+  .details{grid-template-columns:1fr}
+  nav a{font-size:13px;padding:8px 10px}
+  nav a svg{display:none}
+  .request .row{gap:7px}
+}
+@media(pointer:coarse){button,select,input,nav a{min-height:44px}input,select,textarea{font-size:16px}}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside>
+  <a href="/" class="brand"><span class="mark">
+    <svg viewBox="0 0 32 32" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+      <path d="M10 24 4 28V12Q4 5 11 5H21Q28 5 28 12V17Q28 24 21 24Z"/>
+      <circle cx="10" cy="15" r="1"/><circle cx="16" cy="15" r="1"/><circle cx="22" cy="15" r="1"/>
+    </svg>
+  </span>社交管家</a>
+  <nav aria-label="控制台页面" id="nav"></nav>
+  <div class="local row" id="local"></div>
+</aside>
+<main>
+  <header class="row spread">
+    <div><h1 id="title"></h1><p id="description"></p></div>
+    <div class="row"><span id="mode" class="badge"></span><button type="button" id="refresh">刷新</button></div>
+  </header>
+  <div id="status" role="status" hidden></div>
+  <div id="content">正在读取配置…</div>
+  <footer class="foot"><span id="foot"></span><span id="stamp"></span></footer>
+</main>
+</div>
+<dialog id="approval" aria-labelledby="approvalTitle"></dialog>
+<script nonce="__NONCE__">
+'use strict';
+const pages={
+  flows:['全链路','','这里只展示主关系为家人或伴侣的自动跟进路径。同学的按需通知请查看共治记录。'],
+  users:['用户','Users','查看主关系、来信分析范围与已有待处理事项。所有已绑定联系人均可手动补记。'],
+  events:['事件','Events','查看事件识别条件、默认宽限和关联动作。'],
+  actions:['动作','Actions','查看哪些事件共用同一个动作，以及动作调用的函数。'],
+  hooks:['处理函数','Hooks','查看本机登记的 Hook、用途与调用来源。'],
+  decisions:['共治记录','','查看最近 100 条来信的分析结果、跟进事项与 Telegram 上报状态。'],
+  capabilities:['外部能力','Capabilities','核对每项能力的作用范围、审批要求和可用状态。'],
+  control:['控制中心','','核对待审批的请求，管理已授权的规则和预约。']
+};
+const stages=['users','events','actions','hooks'];
+const by=id=>document.getElementById(id);
+const page=location.pathname==='/'?'flows':location.pathname.slice(1);
+const isControl=page==='control';
+const icons={
+  flows:'M4 5h5v5H4zM15 14h5v5h-5zM9 7.5h6q2 0 2 2v4.5M7 10v7h8',
+  users:'M14 21v-2a6 6 0 0 0-12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M16 4a4 4 0 0 1 0 7m1 3q5 1 5 7',
+  events:'M2 12h5l3-8 4 16 3-8h5',
+  actions:'M14 2 4 14h7l-1 8 10-12h-7Z',
+  hooks:'m7 6-5 6 5 6m10-12 5 6-5 6M14 4l-4 16',
+  decisions:'M5 3h14v18H5zM8 8l1 1 2-2M14 8h2M8 14l1 1 2-2M14 14h2',
+  capabilities:'M4 3h6v6H4zM14 15h6v6h-6zM4 15h6v6H4zM17 3v7M13.5 6.5h7',
+  control:'M4 7h4m4 0h8M4 17h8m4 0h4M12 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0m4 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
+  refresh:'M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-15-2M4 14a8 8 0 0 0 15 2',
+  arrow:'M4 12h15m-6-6 6 6-6 6',down:'m6 9 6 6 6-6',search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6',
+  lock:'M5 10h14v11H5zM7 10V7a5 5 0 0 1 10 0v3M12 14v3',check:'m4 12 5 5L20 6',
+  tray:'M3 13 7 4h10l4 9v6H3ZM3 13h5q4 7 8 0h5'
+};
+function icon(name,size=17){
+  const s=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  for(const [k,v] of Object.entries({width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-linecap':'round','stroke-linejoin':'round','stroke-width':1.8,'aria-hidden':'true'})) s.setAttribute(k,v);
+  const p=document.createElementNS(s.namespaceURI,'path');
+  p.setAttribute('d',icons[name]);s.append(p);return s;
+}
+function el(tag,cls,...children){
+  const e=document.createElement(tag);
+  if(cls) e.className=cls;
+  e.append(...children.filter(c=>c!=null));
+  return e;
+}
+const div=(cls,...children)=>el('div',cls,...children);
+const span=(cls,...children)=>el('span',cls,...children);
+const strong=t=>el('strong','',t);
+const small=t=>el('small','',t);
+const badge=(t,c='')=>span('badge '+c,t);
+const tile=k=>span('tile '+k,icon(k,21));
+const empty=(title,hint)=>div('empty',icon('tray',32),strong(title),small(hint));
+function link(key,label,fragment=''){
+  const a=el('a','',label);
+  a.href=(key==='flows'?'/':'/'+key)+(fragment?'#'+encodeURIComponent(fragment):'');
+  return a;
+}
+function button(label,fn,cls=''){
+  const b=el('button',cls,label);
+  b.type='button';b.onclick=fn;
+  return b;
+}
+function select(label,options,name=''){
+  const s=el('select');
+  s.setAttribute('aria-label',label);
+  s.name=name;
+  for(const [value,text] of options) s.append(new Option(text,value));
+  return s;
+}
+function fields(pairs){
+  const dl=el('dl','details');
+  for(const [key,value] of pairs){
+    if(value!==undefined && value!==null && value!=='') dl.append(div('',el('dt','',key),el('dd','',value)));
+  }
+  return dl;
+}
+function stamp(ms){
+  if(ms==null) return '未设置';
+  const time=new Date(ms);
+  if(!Number.isFinite(time.getTime())) return String(ms);
+  return new Date(time.getTime()+8*3600000).toISOString().slice(0,19).replace('T',' ');
+}
+function duration(ms){
+  if(ms==null) return '未设置';
+  if(ms===0) return '立即复核';
+  if(ms%3600000===0) return ms/3600000+' 小时';
+  return ms/60000+' 分钟';
+}
+function anchor(){
+  try{return decodeURIComponent(location.hash.slice(1));}catch{return '';}
+}
+function status(text,color='gold'){
+  const target=by('status');
+  target.textContent=text;target.className=color;target.hidden=!text;
+}
+for(const [key,[label,en]] of Object.entries(pages)){
+  const a=link(key,label);
+  a.prepend(icon(key,19));
+  if(en && key!=='capabilities') a.append(small(en));
+  if(page===key) a.setAttribute('aria-current','page');
+  by('nav').append(a);
+}
+const [title,,subtitle]=pages[page];
+document.title=title+' · 社交管家';
+by('title').textContent=title;
+by('description').textContent=subtitle;
+by('mode').append(icon(isControl?'control':'lock',14),isControl?'需审批':'只读');
+by('local').append(icon('lock',15),'私有控制台');
+by('refresh').prepend(icon('refresh'));
+let view,control,index,loading=false,saving=false;
+const ids={users:'person_id',events:'event_id',actions:'action_id',hooks:'handler',capabilities:'op'};
+const keyOf=(k,row)=>row[ids[k]];
+const lookup=(k,id)=>index[k].get(id);
+const titleOf=(k,row)=>k==='users'?row.alias:row.name;
+const modeName=mode=>({local:'本地处理',simulated:'模拟执行',reserved:'预留接口'})[mode] || mode;
+const modeBadge=mode=>badge(modeName(mode),mode==='local'?'green':mode==='simulated'?'blue':'');
+const intakeNames={planning:'自动跟进',notify_only:'按需通知',excluded:'不分析'};
+const intakeBadge=row=>row.excluded?badge('不分析'):row.muted?badge(row.intake_mode==='planning'?'自动跟进 · 静默':'仅分析','gold'):badge(intakeNames[row.intake_mode],row.intake_mode==='planning'?'green':'blue');
+const readyBadge=row=>row.ready?badge('可用','green'):badge('未就绪');
+function nameOf(k,id){
+  const item=lookup(k,id);
+  return item?titleOf(k,item):id;
+}
+function metrics(){
+  const row=div('metrics');
+  for(const k of stages){
+    const a=link(k,tile(k));
+    a.className='metric panel';
+    a.append(span('',small(pages[k][0]+' · '+pages[k][1]),el('b','',view[k].length)),icon('arrow'));
+    row.append(a);
+  }
+  return row;
+}
+function references(key,values){
+  if(!values.length) return '暂无关联';
+  return div('row pills',...values.map(id=>{
+    const a=link(key,nameOf(key,id),id);
+    a.className='badge '+key;
+    return a;
+  }));
+}
+function flowLine(row,expanded){
+  const line=div('flow grow');
+  for(const key of stages){
+    const id=keyOf(key,row), name=nameOf(key,id);
+    const step=div('step',badge(pages[key][0],key),expanded?link(key,name,id):el('b','',name));
+    if(!expanded){
+      if(key==='users') step.append(small(row.muted?'静默':'未静默'));
+      if(key==='events') step.append(small('宽限 '+duration(row.wait_ms)));
+      if(key==='actions') step.append(el('code','',id));
+      if(key==='hooks') step.append(small(modeName(lookup(key,id)?.mode)));
+    }
+    if(key!=='hooks') step.append(icon('arrow',15));
+    line.append(step);
+  }
+  return line;
+}
+function relatedPaths(rows){
+  if(!rows.length) return small('暂无自动跟进路径。');
+  const box=div('stack',el('h3','','关联路径 · '+rows.length));
+  const more=button('查看更多路径',show,'ghost');
+  let count=0;
+  function show(){
+    more.remove();
+    for(const row of rows.slice(count,count+10)) box.append(flowLine(row,true));
+    count+=10;
+    if(count<rows.length) box.append(more);
+  }
+  show();
+  return box;
+}
+function description(row){
+  const detail=div('detail stack');
+  if(page==='flows'){
+    const p=lookup('users',row.person_id),e=lookup('events',row.event_id),h=lookup('hooks',row.handler);
+    detail.append(fields([
+      ['关系标签',p?.tags.join('、') || '暂无'],['处理方式',row.muted?'静默，保留本机事项':'按订阅规则跟进'],
+      ['回复宽限',duration(row.wait_ms)],['识别条件',e?.matcher],['动作编号',row.action_id],['Hook 函数',row.handler],
+      ['函数用途',h?.description]
+    ]),div('row',...stages.map(k=>link(k,'查看'+pages[k][0],keyOf(k,row)))));
+    return detail;
+  }
+  const id=keyOf(page,row);
+  if(page==='capabilities'){
+    detail.append(fields([['用途',row.description],['作用范围',row.scope],['审批要求',row.approval],['操作编号',row.op]]));
+    return detail;
+  }
+  const paths=view.flows.filter(f=>keyOf(page,f)===id);
+  const info={
+    users:()=>[['主关系',row.primary_tag || '未设置'],['来信分析',row.excluded?'已排除，不分析、不上报':row.muted?'保留本地分析，静默不上报':'重要来信按需通知本人'],['自动建立事项',row.intake_mode==='planning'?'可按订阅建立待回复、待办和本地计划':'关闭，仍可手动补记'],['所有标签',row.tags.join('、') || '暂无'],['待处理事项',row.pending]],
+    events:()=>[['识别条件',row.matcher],['默认宽限',duration(row.default_wait_ms)],['识别次数',row.count],['关联动作',references('actions',row.actions)]],
+    actions:()=>[['来源事件',references('events',row.events)],['处理函数',references('hooks',[row.handler])],['执行方式',modeName(row.mode)],['执行次数',row.count]],
+    hooks:()=>[['函数用途',row.description],['来源动作',references('actions',row.actions)],['执行方式',modeName(row.mode)],['调用次数',row.count]]
+  };
+  detail.append(fields(info[page]()),relatedPaths(paths));
+  return detail;
+}
+function summary(row){
+  const s=el('summary');
+  if(page==='flows') s.append(flowLine(row,false));
+  else{
+    const meta={
+      users:()=>[row.tags.join(' · ') || '暂无标签',row.pending+' 项待处理',intakeBadge(row)],
+      events:()=>[row.event_id,row.count+' 次识别',badge(row.internal?'内部事件':'来信事件',row.internal?'':'blue')],
+      actions:()=>[row.action_id,row.count+' 次执行',modeBadge(row.mode)],
+      hooks:()=>[row.handler,row.count+' 次调用',modeBadge(row.mode)],
+      capabilities:()=>[row.description,null,readyBadge(row)]
+    }[page]();
+    s.append(tile(page),span('grow',el('b','',titleOf(page,row)),small(meta[0])));
+    if(meta[1]) s.append(small(meta[1]));
+    s.append(meta[2]);
+  }
+  s.append(icon('down',18));
+  return s;
+}
+function details(row){
+  const item=el('details','entry',summary(row));
+  item.ontoggle=()=>{if(item.open && item.childElementCount===1) item.append(description(row));};
+  return item;
+}
+function decisions(){
+  const info=view.analysis;
+  const stateNames={queued:'等待分析',running:'分析中',decided:'已分析',fallback:'本地规则兜底',skipped:'已跳过'};
+  const noticeNames={none:'未上报',pending:'待上报',sent:'已上报',sending:'上报中',unknown:'结果待核对',suppressed:'已抑制',duplicate:'已去重',unavailable:'通道不可用'};
+  const reasons={none:'无需上报',notice:'值得留意',urgent:'紧急求助',decision:'需要立即决定',deadline:'临近截止时间',risk:'风险需核实'};
+  const out=div('stack');
+  const manage=el('a','badge green','管理标签 →');manage.href='/control/relationships';
+  const tasks=el('a','badge blue','核对与纠正事项 →');tasks.href='/control/followups';
+  out.append(div('panel pad stack',div('row spread',el('h2','','来信分析范围'),badge(info.enabled?'已启用':'未启用',info.enabled?'green':'')),
+    div('','主关系为家人或伴侣的 '+view.users.filter(u=>u.intake_mode==='planning').length+' 位联系人可按订阅自动建立本地事项。同学和未设主关系的 '+view.users.filter(u=>u.intake_mode==='notify_only').length+' 位联系人只按需通知，相关上报仍可在这里核对。'),
+    small('商家、陌生人标签优先于全部订阅，不分析、不上报。未绑定的身份不参与。静默保留本地分析，暂停上报。'),
+    small('值得留意的来信、紧急求助、临近截止、需要立即决定或具体风险可报告至本人的 Telegram 私聊。不会自动联系微信好友或创建真实提醒。'),
+    div('row',manage,tasks)));
+  const counts=div('metrics');
+  for(const [title,n] of [['分析完成',info.states?.decided],['等待及分析中',(info.states?.running||0)+(info.states?.queued||0)],['已上报',info.notices?.sent],['本地规则兜底',info.states?.fallback]]){
+    counts.append(div('panel metric',span('',small(title),el('b','',String(n||0)))));
+  }
+  out.append(counts);
+  const filters=select('筛选处理状态',[['all','全部记录'],['local','未上报'],['report','上报与回执'],['error','需要核对']]);
+  const list=div('');
+  const search=el('input');search.type='search';search.placeholder='搜索联系人或记录编号';search.setAttribute('aria-label',search.placeholder);
+  const panel=div('panel',div('toolbar row spread',el('label','search',icon('search'),search),filters),list);
+  function draw(){
+    list.replaceChildren();
+    for(const item of info.records){
+      if(![item.alias,String(item.msg_pk)].join(' ').toLowerCase().includes(search.value.trim().toLowerCase()))continue;
+      if(filters.value==='report' && item.notice==='none')continue;
+      if(filters.value==='local' && item.notice!=='none')continue;
+      if(filters.value==='error' && !(['unknown','unavailable'].includes(item.notice)||item.state==='fallback'||item.notice==='sent'&&!item.mirrored))continue;
+      const header=el('summary','',tile('decisions'),span('grow',el('b','',item.alias+' · #'+item.msg_pk),small(stamp(item.ts)+' · '+(stateNames[item.state]||item.state))),badge(noticeNames[item.notice]||item.notice,item.notice==='sent'?'green':['unknown','unavailable'].includes(item.notice)?'gold':''),icon('down'));
+      const routes=div('stack');
+      for(const r of item.routes)routes.append(div('row',link('events',nameOf('events',r.event),r.event),icon('arrow'),link('actions',nameOf('actions',r.action),r.action),icon('arrow'),link('hooks',nameOf('hooks',r.hook),r.hook)));
+      if(!item.routes.length) routes.append(small('未自动建立事项'));
+      const detail=div('detail stack',routes,fields([['收信时策略',intakeNames[item.received_mode]||null],['上报判断',reasons[item.reason]||item.reason],['关联事项',item.items.map(n=>'#'+n).join('、')||'无'],['来源状态',item.withdrawn?'已编辑或撤回':'原始来信'],['私聊记录',item.notice==='sent'?(item.mirrored?'已写回会话':'会话写回待核对'):null]]));
+      list.append(el('details','entry',header,detail));
+    }
+    if(!list.children.length)list.append(empty(info.records.length?'没有匹配记录':'还没有新来信记录',info.records.length?'可调整筛选条件。':'启用后只分析符合条件的新来信，不回放历史。'));
+  }
+  search.oninput=filters.onchange=draw;draw();
+  out.append(panel);
+  if(info.since)out.append(small('统计自 '+stamp(info.since)+' 起。仅展示处理记录，不展示聊天正文。'));
+  return out;
+}
+function catalogue(){
+  if(page==='decisions')return decisions();
+  const out=div('');
+  if(page==='flows') out.append(metrics());
+  if(page==='capabilities') out.append(appleStatus());
+  const rows=view[page], filters=div('filters');
+  const query=el('input');query.type='search';query.autocomplete='off';
+  query.placeholder=page==='flows'?'搜索用户、事件、动作或 Hook':'搜索名称或关键词';
+  query.setAttribute('aria-label',query.placeholder);
+  const body=div(''),count=small(''),pager=div('row spread pager');
+  const toolbar=div('toolbar row spread',el('label','search',icon('search'),query),filters);
+  const panel=div('panel',toolbar);
+  if(page==='flows'){
+    const labels=stages.map(k=>span('row',badge(pages[k][0],k),pages[k][1]));
+    panel.append(div('flow flow-header',...labels));
+  }
+  panel.append(body,pager);out.append(panel);
+  let offset=0,focus=page==='flows'?'':anchor();
+  if(focus && !index[page]?.has(focus)) focus='';
+  const tests=[];
+  function filter(label,options,test){
+    const control=select(label,[['',label],...options]);
+    filters.append(control);
+    tests.push(row=>!control.value || test(row,control.value));
+    control.onchange=resetPage;
+  }
+  if(page==='flows' || page==='users'){
+    const tags=view.groups;
+    filter('全部标签',tags.map(t=>[t,t]),(r,t)=>lookup('users',r.person_id)?.tags.includes(t));
+    filter('全部状态',[['on','未静默'],['off','已静默']],(r,v)=>Boolean(r.muted)===(v==='off'));
+  }
+  if(page==='users'){
+    filter('来信策略',Object.entries(intakeNames),(r,v)=>r.intake_mode===v);
+  }
+  if(page==='flows'){
+    filter('全部事件',view.events.map(e=>[e.event_id,e.name]),(r,v)=>r.event_id===v);
+  }else if(page==='events'){
+    filter('全部类型',[['direct','来信事件'],['internal','内部事件']],(r,v)=>Boolean(r.internal)===(v==='internal'));
+  }else if(page==='actions' || page==='hooks'){
+    filter('全部方式',['local','simulated','reserved'].map(m=>[m,modeName(m)]),(r,v)=>r.mode===v);
+  }else if(page==='capabilities'){
+    filter('全部状态',[['ready','可用'],['unavailable','未就绪']],(r,v)=>r.ready===(v==='ready'));
+  }
+  function resetPage(){
+    if(focus) history.replaceState(null,'',location.pathname);
+    focus='';offset=0;draw();
+  }
+  function reset(){
+    query.value='';
+    for(const c of filters.querySelectorAll('select')) c.value='';
+    resetPage();
+  }
+  function searchable(r){
+    const related=page==='flows'?stages.map(k=>nameOf(k,keyOf(k,r))):[];
+    if(page==='actions') related.push(...r.events.map(id=>nameOf('events',id)),nameOf('hooks',r.handler));
+    if(r.actions) related.push(...r.actions.map(id=>nameOf('actions',id)));
+    return [...Object.values(r),...related].join(' ').toLowerCase();
+  }
+  const size=20;
+  function draw(){
+    const q=query.value.trim().toLowerCase();
+    const selected=rows.filter(r=>(!focus || keyOf(page,r)===focus) && tests.every(test=>test(r)) && (!q || searchable(r).includes(q)));
+    const hasFilter=query.value || tests.length && [...filters.children].some(s=>s.value) || focus;
+    body.replaceChildren();
+    for(const item of selected.slice(offset,offset+size)){
+      const row=details(item);
+      body.append(row);
+      if(focus) row.open=true;
+    }
+    if(!selected.length){
+      const hint=page==='flows'?'主关系为家人或伴侣且存在有效订阅时，会在这里显示自动跟进路径。':'刷新后可读取最新配置。';
+      body.append(empty(hasFilter?'无匹配项':'暂无'+title,hasFilter?'可以清除筛选后重新查找。':hint));
+    }
+    count.textContent='共 '+selected.length+' 条';
+    pager.replaceChildren(div('row',count,hasFilter?button('清除筛选',reset,'ghost'):null));
+    if(selected.length>size){
+      const turn=delta=>{offset+=delta;draw();toolbar.scrollIntoView({block:'start'});};
+      const previous=button('上一页',()=>turn(-size)),next=button('下一页',()=>turn(size));
+      previous.disabled=offset===0;next.disabled=offset+size>=selected.length;
+      pager.append(div('row',previous,small((offset/size+1)+' / '+Math.ceil(selected.length/size)),next));
+    }
+  }
+  query.oninput=resetPage;
+  draw();
+  return out;
+}
+function appleStatus(){
+  const a=view.apple;
+  const panel=div('row spread panel pad',div('grow',strong('Apple 提醒事项'),div('sub',a.reason || (a.ready?'已就绪':'等待接入'))),
+    a.checked_at?small(stamp(a.checked_at)):null,readyBadge(a));
+  panel.id='apple';
+  return panel;
+}
+
+const opLabels={send:'即时发送',schedule:'预约发送',auto_reply:'单次自动回复',reminder:'新建提醒事项',revoke:'撤销自动回复',cancel:'取消预约'};
+const stateLabels={pending:'待审批',rejected:'已拒绝',expired:'已过期',executing:'执行中',failed:'执行失败',unknown:'结果待核对',created:'已创建',queued:'已入队',armed:'等待触发',cancelled:'已取消',revoked:'已撤销',issued:'等待设备回执',dispatched:'等待设备回执',checking:'核对中',sent:'已发送',sending:'发送中',approved:'已批准',completed:'已完成',triggered:'已触发'};
+const opName=op=>lookup('capabilities',op)?.name || opLabels[op] || op;
+function stateBadge(state){
+  const color=['failed','unknown'].includes(state)?'red':['pending','executing','checking','issued','dispatched','sending'].includes(state)?'gold':['queued','armed','sent','created','completed'].includes(state)?'green':'';
+  return badge(stateLabels[state] || state || '待核对',color);
+}
+function moment(value){
+  if(!value) return '';
+  return typeof value==='string' && !/^\d{4}-\d{2}-\d{2}T/.test(value) ? value : stamp(value);
+}
+function previewInfo(req){
+  const p=req.preview,cap=lookup('capabilities',req.op);
+  const auto=req.op==='auto_reply' || req.op==='revoke';
+  const data=[
+    ['操作',opName(req.op)],['来源',req.source],
+    ['平台',p.network || (req.op==='reminder'?'Apple 提醒事项':'微信')],['账号',p.account],
+    ['联系人',p.alias], [req.op==='reminder'?'提醒标题':'会话名称',p.title],['会话标识',p.chat_id],
+    ['触发条件',auto?(p.keyword?'包含关键词「'+p.keyword+'」':'下一条符合条件的私聊来信'):p.condition],
+    ['次数限制',auto?'最多 1 次':null],
+    [auto?'规则到期时间':'计划时间',moment(p.time) || stamp(p.due_ms)],
+    ['时区',p.timezone || 'Asia/Shanghai'],['作用范围',p.scope || cap?.scope],
+    ['规则编号',p.rule_id],['任务编号',p.job_id],['提交时间',stamp(req.created_ms)],['审批截止',stamp(req.expires_ms)]
+  ];
+  const panel=div('stack',fields(data));
+  if(p.text!=null) panel.append(div('stack',strong('完整正文'),div('text',p.text)));
+  return panel;
+}
+function decision(req,approve){
+  if(saving || !isControl) return;
+  const dialog=by('approval');
+  const title=el('h2','',approve?'批准「'+opName(req.op)+'」？':'拒绝「'+opName(req.op)+'」？');
+  title.id='approvalTitle';
+  const error=div('callout red');error.hidden=true;error.setAttribute('role','alert');
+  const cancel=button('返回核对',()=>dialog.close());
+  cancel.autofocus=true;
+  const confirm=button(approve?'确认批准':'确认拒绝',async()=>{
+    if(approve && Date.now()>=req.expires_ms){
+      error.hidden=false;error.textContent='审批已过期，请返回并刷新。';confirm.disabled=true;return;
+    }
+    cancel.disabled=confirm.disabled=true;
+    const ok=await write('decide',{request_id:req.request_id,approve},error);
+    if(!ok) cancel.disabled=false;
+  },'primary');
+  dialog.replaceChildren(div('stack',title,
+    div('callout '+(approve?'gold':'green'),approve?'批准后将按以下内容执行或排队，请核对目标和时间。':'拒绝后此请求将结束。'),
+    div('review',previewInfo(req)),error,div('row buttons',cancel,confirm)));
+  dialog.oncancel=e=>{if(saving)e.preventDefault();};
+  dialog.showModal();
+}
+function requests(){
+  const box=div('panel pad stack',div('row spread',el('h2','','待审批'),badge(control.pending.length+' 项','gold')));
+  const chosen=anchor();
+  if(chosen && !control.pending.some(r=>r.request_id===chosen)){
+    box.append(div('callout gold','这条请求已不在待审批列表中，请核对下方处理记录。'));
+  }
+  const rows=[...control.pending].sort((a,b)=>Number(b.request_id===chosen)-Number(a.request_id===chosen));
+  if(!rows.length) box.append(empty('暂无待审批请求','新请求会在这里等待你核对。'));
+  for(const req of rows){
+    const focus=chosen===req.request_id;
+    const expired=Date.now()>=req.expires_ms;
+    const card=el('section','request stack'+(focus?' focus':''),
+      div('row spread',el('h3','',opName(req.op)),stateBadge(expired?'expired':'pending')),
+      previewInfo(req));
+    if(focus){card.id='selectedRequest';card.tabIndex=-1;}
+    if(!expired) card.append(div('row buttons',button('拒绝',()=>decision(req,false)),button('核对并批准',()=>decision(req,true),'primary')));
+    box.append(card);
+  }
+  return box;
+}
+function localTime(ms){
+  return new Date(ms+8*3600000).toISOString().slice(0,16);
+}
+function previewForm(previous){
+  const form=el('form','panel pad stack',el('h2','','新建请求'));
+  form.id='draft';
+  form.autocomplete='off';
+  const actions=['send','schedule','auto_reply','reminder'];
+  const ops=actions.map(op=>[op,opName(op)]);
+  const op=select('选择操作',ops,'op');
+  const controls=div('fields stack');
+  const note=div('callout gold');
+  const error=div('callout red');error.hidden=true;error.setAttribute('role','alert');
+  const submit=el('button','primary','提交待审批');
+  submit.type='submit';
+  form.append(op,controls,note,error,submit);
+  function draw(){
+    const type=op.value;
+    const cap=lookup('capabilities',type);
+    const apple=type==='reminder';
+    const enabled=cap?.ready && (!apple || view.apple.ready);
+    error.hidden=true;
+    controls.replaceChildren();
+    const field=(label,name,input,required=true)=>{
+      input.name=name;input.required=required;
+      controls.append(el('label','',label,input));
+    };
+    if(!apple){
+      const people=view.users.map((u,i)=>[u.person_id,u.alias+' · '+(u.primary_tag || '未分类')+' · '+(i+1)]);
+      field('微信联系人','person_id',select('微信联系人',[['','请选择已绑定联系人'],...people]));
+      const text=el('textarea');text.rows=4;text.maxLength=4000;
+      field(type==='auto_reply'?'自动回复正文':'消息正文','text',text);
+      if(type==='auto_reply'){
+        const keyword=el('input');keyword.maxLength=256;keyword.placeholder='留空时匹配下一条符合条件的私聊来信';
+        field('关键词（选填）','keyword',keyword,false);
+      }
+    }else field('提醒标题','title',el('input'));
+    if(type!=='send'){
+      const due=el('input');due.type='datetime-local';due.min=localTime(Date.now()+60000);
+      if(type==='auto_reply') due.max=localTime(Date.now()+86400000);
+      field((type==='auto_reply'?'规则到期时间':apple?'提醒时间':'发送时间')+'（北京时间）','due_ms',due);
+    }
+    const hint=type==='auto_reply'?'仅匹配未来来信，最多回复 1 次，有效期最长 24 小时。':
+      apple?'使用 Apple 系统默认清单。':'批准后按已核对的目标和正文入队。';
+    note.textContent=!enabled?(apple?view.apple.reason || 'Apple 提醒事项尚未就绪。':'该操作当前不可用。'):
+      !apple && !view.users.length?'尚无已绑定的联系人。':hint+' 提交后仍需明确批准。';
+    submit.disabled=!enabled || (!apple && !view.users.length);
+  }
+  op.onchange=draw;
+  if(previous) op.value=previous.get('op');
+  draw();
+  if(previous){
+    for(const field of controls.querySelectorAll('[name]')){
+      if(previous.has(field.name)) field.value=previous.get(field.name);
+    }
+  }
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(saving || submit.disabled || event.submitter!==submit) return;
+    const payload=Object.fromEntries(new FormData(form));
+    if('due_ms' in payload) payload.due_ms=Date.parse(payload.due_ms+':00+08:00');
+    if(payload.keyword==='') delete payload.keyword;
+    submit.disabled=true;
+    const ok=await write('preview',payload,error);
+    if(!ok) submit.disabled=false;
+  };
+  return form;
+}
+function activity(title,entries,key){
+  const panel=div('panel pad stack',div('row spread',el('h2','',title),badge(entries.length+' 条')));
+  if(!entries.length){panel.append(small('暂无记录'));return panel;}
+  const list=div('');
+  for(const row of entries){
+    const result=row.result || {};
+    const state=result.state || result.status || row.state;
+    const when=moment(row.time) || stamp(row.created_ms ?? row.due_ms);
+    const label=key==='rules'?'单次自动回复':opName(row.op);
+    const header=el('summary','',span('grow',el('b','',[label,row.alias].filter(Boolean).join(' · ')),small(when)),stateBadge(state),icon('down'));
+    const body=div('detail stack',fields([
+      ['来源',row.source],['会话名称',row.title],['账号',row.account],['会话标识',row.chat_id],
+      ['触发条件',key==='rules'?(row.keyword?'包含「'+row.keyword+'」':'下一条符合条件的私聊来信'):null],
+      ['规则编号',row.rule_id || result.rule_id],['任务编号',row.job_id || result.job_id],
+      ['处理结果',result.message || result.error || result.reason]
+    ]));
+    if(row.text!=null) body.append(div('text',row.text));
+    if(state==='unknown') body.append(div('callout gold','执行结果尚未确认。请核对后再决定是否重新提交。'));
+    const revoke=key==='rules' && row.can_revoke;
+    const cancel=key==='jobs' && row.can_cancel;
+    if(revoke || cancel){
+      const payload=revoke?{op:'revoke',rule_id:row.rule_id}:{op:'cancel',job_id:row.job_id};
+      const btn=button(revoke?'申请撤销授权':'申请取消预约',()=>write('preview',payload));
+      body.append(div('row spread',small('批准前原规则或预约仍可能执行。'),btn));
+      header.insertBefore(badge(revoke?'可撤销':'可取消','blue'),header.lastElementChild);
+    }
+    list.append(el('details','entry',header,body));
+  }
+  panel.append(list);
+  return panel;
+}
+function records(){
+  return div('stack',activity('单次回复授权',control.rules,'rules'),activity('发送任务',control.jobs,'jobs'),
+    activity('审批记录',control.history,'history'));
+}
+function locate(){
+  const req=by('selectedRequest');
+  if(req){req.focus({preventScroll:true});req.scrollIntoView({block:'start'});}
+}
+function controlPage(){
+  const relations=el('a','badge green','管理联系人与标签 →');
+  relations.href='/control/relationships';
+  const tasks=el('a','badge blue','处理跟进事项 →');
+  tasks.href='/control/followups';
+  const left=div('stack',requests(),div('row',relations,tasks));
+  left.id='pendingArea';
+  const activityArea=div('stack',records());
+  activityArea.id='activityArea';
+  const right=div('stack form-column',previewForm(),appleStatus());
+  return div('control-grid',left,right,activityArea);
+}
+function syncControl(next,force=false){
+  const prior=control;
+  control=next;
+  if(force || JSON.stringify(prior.pending)!==JSON.stringify(next.pending) ||
+      next.pending.some(r=>r.expires_ms<=Date.now())){
+    by('pendingArea').firstElementChild.replaceWith(requests());
+    if(force) locate();
+  }
+  if(force || ['rules','jobs','history'].some(k=>JSON.stringify(prior[k])!==JSON.stringify(next[k]))){
+    by('activityArea').replaceChildren(records());
+  }
+}
+async function api(route,payload){
+  const opts={mode:'same-origin',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(25000)};
+  if(payload){
+    if(!isControl || !control.csrf) throw new Error('审批会话已失效，请刷新。');
+    opts.method='POST';
+    opts.headers={'Content-Type':'application/json','X-Social-CSRF':control.csrf};
+    opts.body=JSON.stringify(payload);
+  }
+  let response,result;
+  try{
+    response=await fetch('/api/'+route,opts);
+    result=await response.json();
+  }catch{
+    throw new Error(payload?'暂时无法确认提交结果，请刷新后核对，勿重复提交。':'无法读取最新数据，请检查连接后刷新。');
+  }
+  if(!response.ok || result.error) throw new Error(result.error || '服务暂不可用，请稍后刷新。');
+  return result;
+}
+let sequence=0;
+async function write(route,payload,error){
+  if(saving || !isControl) return false;
+  saving=true;
+  ++sequence;
+  by('content').inert=true;
+  by('refresh').disabled=true;
+  if(error) error.hidden=true;
+  let done=false;
+  try{
+    const result=await api(route,payload);
+    done=true;
+    if(by('approval').open) by('approval').close();
+    const preview=route==='preview';
+    const fragment=preview && result.request_id?'#'+encodeURIComponent(result.request_id):'';
+    history.replaceState(null,'',location.pathname+fragment);
+    if(preview && !['revoke','cancel'].includes(payload.op)){
+      by('draft').replaceWith(previewForm());
+    }
+    const updated=await api('control');
+    syncControl(updated,true);
+    status(preview?'请求已生成，请核对完整预览。':payload.approve?'已提交批准，实际执行结果请查看处理记录。':'已拒绝该请求。','green');
+    if(!preview) by('status').scrollIntoView({block:'nearest'});
+    return true;
+  }catch(err){
+    if(error && !done){error.textContent=err.message;error.hidden=false;}
+    else{
+      status(done?'已提交，但未能刷新处理结果，请核对审批记录。':err.message,'red');
+      by('status').scrollIntoView({block:'nearest'});
+    }
+    return done;
+  }finally{
+    by('content').inert=false;
+    by('refresh').disabled=false;
+    saving=false;
+  }
+}
+async function load(poll=false){
+  if(loading || saving || by('approval').open) return;
+  loading=true;
+  const n=++sequence;
+  if(!poll) by('refresh').disabled=true;
+  try{
+    if(isControl && by('pendingArea')){
+      const [next,fresh]=await Promise.all([api('control'),poll?null:api('view')]);
+      if(n!==sequence || by('approval').open) return;
+      if(fresh){
+        useView(fresh);
+        const draft=by('draft');
+        draft.replaceWith(previewForm(new FormData(draft)));
+        by('apple').replaceWith(appleStatus());
+      }
+      syncControl(next,!poll);
+      if(!poll) status('审批列表已刷新，编辑中的内容已保留。','green');
+    }else{
+      const [next,c]=await Promise.all([api('view'),isControl?api('control'):null]);
+      if(n!==sequence) return;
+      useView(next);control=c;
+      const output=isControl?controlPage():catalogue();
+      by('content').replaceChildren(output);
+      status('');
+      if(isControl) locate();
+    }
+    by('stamp').textContent='北京时间 · '+stamp(isControl?Date.now():view.updated_ms)+' 更新';
+    by('foot').textContent=isControl?'审批列表每 15 秒刷新。请求 10 分钟内有效。':
+      '社交管家 · '+view.model+' · '+(view.effort==='high'?'高推理强度':view.effort);
+  }catch(err){
+    if(n===sequence){
+      status(err.message,'red');
+      if(!by('content').children.length) by('content').replaceChildren(empty('暂无可显示数据','可用右上角刷新按钮重试。'));
+    }
+  }finally{
+    loading=false;
+    if(!saving) by('refresh').disabled=false;
+  }
+}
+function useView(next){
+  view=next;
+  index=Object.fromEntries(Object.keys(ids).map(k=>[k,new Map(view[k].map(item=>[keyOf(k,item),item]))]));
+}
+by('refresh').onclick=()=>load();
+window.addEventListener('hashchange',()=>{
+  if(!view || saving) return;
+  if(isControl) load();else by('content').replaceChildren(catalogue());
+});
+if(isControl){
+  setInterval(()=>{if(!document.hidden) load(true);},15000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden) load(true);});
+}
+by('nav').querySelector('[aria-current]')?.scrollIntoView({block:'nearest',inline:'center'});
+load();
+</script>
+</body>
+</html>

@@ -115,7 +115,7 @@ def ctx(tmp_path, monkeypatch):
                 "op": "person",
                 "msg_pk": pk,
                 "alias": "小林",
-                "primary_tag": "classmate",
+                "primary_tag": "partner",
                 "tags": ["course_team"],
                 "wait_minutes": 2,
             },

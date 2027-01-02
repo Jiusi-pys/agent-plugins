@@ -8,20 +8,22 @@
 |---|---|
 | 本机 stdio 或 HTTP 只读凭据 | 18 个查询，含关系、模板、来源和跟进 |
 | 私人插件读写隧道或 stdio-write | 18 个查询和 7 个写入，包括原有 5 个消息工具和两个本地管理工具 |
-| Hermes social 的 stdio-social | 4 个微信归档、6 个关系与跟进查询、2 个管理工具。另有 socialops 的健康和手册查询 |
+| Hermes social 的 stdio-social | 4 个微信归档、6 个关系与跟进查询、2 个管理工具。另有 socialops 的健康、手册、能力、共治记录、审批预览与回执共 6 个工具 |
 
-social 从微信归档读取，无法通过这些工具调用 Beeper 实时 API 或写发送队列。所有入口的跟进提醒均在本机模拟。查询和修改会进入所用客户端的上下文，指定联系人和时间范围可减少涉及的私人数据。Telegram 的对话经过 Telegram 及配置的模型服务。
+stdio-social 从微信归档读取。原有跟进计时器只在本机模拟。外部操作由独立的 socialops 提交预览，由本人在[私网控制中心](social-control.md)逐条核准后执行。查询和修改会进入所用客户端的上下文，指定联系人和时间范围可减少涉及的私人数据。Telegram 的对话经过 Telegram 及配置的模型服务。
 
 ## 查询
 
 | 工具 | 参数及用途 |
 |---|---|
 | list_wechat_contacts | status 为 all、bound 或 unbound，支持 q、tag、limit、offset。已绑定返回 person_id，候选返回 msg_pk 和最后来信时间 |
-| get_wechat_contact | person_id 查规则、rule_version、生效订阅及宽限来源 |
-| list_wechat_rules | 查标签、主关系和事件 ID，可选 person_id |
+| get_wechat_contact | person_id 查 rule_version、intake_mode、report_allowed、已配置和有效订阅及宽限来源 |
+| list_wechat_rules | 查 inbox_policy、标签、主关系和事件动作，可选 person_id |
 | list_wechat_sources | person_id、q、limit、offset，从最近 100 条匹配私聊来信中分页选取补记来源 |
 | list_wechat_followups | status 为 pending、reply、task、review、history 或 all，支持 limit、offset |
 | get_wechat_followup | followup_id 查事项、revision、来源和变更历史 |
+
+同学来信仅按需通知。只有家人或伴侣主关系可按订阅自动建立本地事项。商家与陌生人标签优先排除。附加标签和个人订阅不能授予计划权限。详情见[来信共治](social-control.md)。
 
 默认每页 20 条，最多 50 条，next_offset 为空表示结束。绑定以微信账号和发送人 ID 为准。昵称和消息内容不具备操作授权。同名时先核对私聊、时间和身份。
 
@@ -31,7 +33,7 @@ social 从微信归档读取，无法通过这些工具调用 Beeper 实时 API 
 2. 只有用户明确批准本次预览后才重复同一调用，保持业务参数完全一致，将 preview 改为 false 并传返回的 confirmation_token。该凭据不展示给用户，不记入操作说明。有效期十分钟。磁盘只存时间和校验摘要，权限为 0600。
 3. 服务在写锁内重新校验目标、身份、版本和来源，消费本次凭据。过期、重复、参数或影响变化需重新预览。若结果不确定，先查询最新状态。通过网页直接保存也会更新版本。管理确认不能代替消息确认。
 
-**manage_wechat_contact** 新绑定传 msg_pk、alias 和 primary_tag。改已有联系人传 person_id 与最新 rule_version，省略字段沿用原值。可选 tags、include、exclude 均为全量数组，空数组清除相应附加设置。主标签始终存在。切换主关系时核对原标签是否要保留。muted 为布尔值，wait_minutes 为 1 至 10080 的整数或 default。主关系枚举为 classmate、family 和 partner。保留的单项覆盖继续沿用原计时。
+**manage_wechat_contact** 新绑定传 msg_pk、alias 和 primary_tag。改已有联系人传 person_id 与最新 rule_version，省略字段沿用原值。可选 tags、include、exclude 均为全量数组，空数组清除相应附加设置。主标签始终存在。切换主关系时核对原标签是否要保留。muted 为布尔值，wait_minutes 为 1 至 10080 的整数或 default。主关系枚举为 classmate、family、partner、merchant 和 stranger。保留的单项覆盖继续沿用原计时。
 
 **manage_wechat_followup** 支持 manual、done、dismiss、reopen、accept、snooze、reschedule、merge、split。manual 传 person_id、msg_pk、kind（reply 或 task）。其他操作传 followup_id 和 revision。merge 另传 other_id 和 other_revision，split 另传 msg_pk。reschedule 必传未来的 UTC 毫秒 due_ms，manual、accept、snooze 可选。向用户展示明确日期和时区。
 
@@ -47,7 +49,7 @@ hermes -p social plugins install 'git@github.com:Jiusi-pys/agent-plugins.git#plu
 social plugins show wechat
 ```
 
-安装前备份当前版本。配置器在 social/backups 内保留切换前的配置和切换时已安装的插件，校验插件清单并删除会覆盖该插件的旧同名 MCP 配置，更新工具白名单、角色与工作手册。现有历史、凭据和模型继续沿用。Hermes 1.1.2 的 mcp get 只查原生配置，插件入口用上面的脚本实测。热更新后在新一轮对话核对工具。恢复时先停用该身份的接入，核对快照内配置和插件版本，不要回退其他身份。更新技能后执行 `python3 hermes/export.py` 同步子包。
+安装前备份当前版本。配置器在 social/backups 内保留切换前的配置和切换时已安装的插件，校验插件清单并删除会覆盖该插件的旧同名 MCP 配置，更新工具白名单、角色与工作手册。保留现有历史和登录凭据，social 的默认模型设为 gpt-6-luna，推理强度设为 high。需要另行核对已有会话的生效模型。Hermes 1.1.2 的 mcp get 只查原生配置，插件入口用上面的脚本实测。热更新后在新一轮对话核对工具。恢复时先停用该身份的接入，核对快照内配置和插件版本，不要回退其他身份。更新技能后执行 `python3 hermes/export.py` 同步子包。
 
 ## Telegram 接入
 
@@ -60,6 +62,8 @@ social plugins show wechat
 ```bash
 .venv/bin/python -m pytest -q
 /usr/bin/python3 -IB hermes/test_setup_telegram.py
+/usr/bin/python3 -IB hermes/test_social_analyze.py
+/usr/bin/python3 -IB hermes/test_social_report.py
 .venv/bin/ruff check src tests scripts bridge hermes
 ```
 

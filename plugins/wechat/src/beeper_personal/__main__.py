@@ -36,6 +36,10 @@ def main():
         choices=(
             "dashboard",
             "stdio-social",
+            "social-console",
+            "social-tick",
+            "social-triage",
+            "social-enable",
             "worker",
             "http",
             "stdio",
@@ -46,6 +50,23 @@ def main():
     )
     args = parser.parse_args()
     DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.mode in ("social-triage", "social-enable"):
+        from .followup_store import connect, milliseconds
+        from .social_triage import enable, serve
+
+        if "WeChat" not in (CONFIG / "networks").read_text().splitlines():
+            parser.exit(1, "WeChat is not enabled on this host.")
+        if args.mode == "social-enable":
+            with connect(DATA / "archive.sqlite3", write=True) as db:
+                enable(db, milliseconds())
+            return
+        return serve(DATA, CONFIG)
+    if args.mode in ("social-console", "social-tick"):
+        from .social_web import serve, tick
+
+        if "WeChat" not in (CONFIG / "networks").read_text().splitlines():
+            parser.exit(1, "WeChat is not enabled on this host.")
+        return (serve if args.mode == "social-console" else tick)(DATA, CONFIG)
     if args.mode == "stdio-social":
         from .server import build_social
 

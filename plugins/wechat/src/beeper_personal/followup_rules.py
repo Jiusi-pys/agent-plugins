@@ -5,10 +5,31 @@ import unicodedata
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from .archive_schema import TRIAGE_GROUPS
+
 ZONE = ZoneInfo("Asia/Shanghai")
 MINUTE = 60_000
 EPISODE_GAP = 45 * MINUTE
 BURST = 90_000
+TRIAGE_EXCLUSIONS = frozenset(TRIAGE_GROUPS)
+PLANNING_RELATIONS = frozenset({"family", "partner"})
+
+
+def intake_mode(db, person_id):
+    """Additional tags may restrict access, never grant automatic planning."""
+    if triage_excluded(db, person_id):
+        return "excluded"
+    primary = db.execute(
+        "SELECT tag_id FROM person_tags WHERE person_id=? AND is_primary=1", (person_id,)
+    ).fetchone()
+    return "planning" if primary and primary[0] in PLANNING_RELATIONS else "notify_only"
+
+
+def triage_excluded(db, person_id):
+    """Either a primary or an additional exclusion tag overrides all automatic intake rules."""
+    tags = db.execute("SELECT tag_id FROM person_tags WHERE person_id=?", (person_id,))
+    return any(tag in TRIAGE_EXCLUSIONS for (tag,) in tags)
+
 
 _QUESTION = re.compile(
     r"[?]|(?:吗|么|行不行|好不好|对不对|是不是|可不可以|能不能)[!。~]*$|怎么|几点|什么时候|在哪里|在哪儿|有没有|是否|要不要"

@@ -23,7 +23,8 @@ def db(tmp_path):
         INSERT INTO people(person_id,alias) VALUES ('p','demo');
         INSERT INTO identities(account_id,sender_id,person_id,enabled_since_ms)
            VALUES ('wx','friend','p',1),('else','friend','p',1);
-        INSERT INTO person_tags VALUES ('p','classmate',1),('p','family',0);
+        INSERT INTO person_tags VALUES ('p','partner',1),('p','classmate',0),('p','family',0);
+        UPDATE tag_subscriptions SET wait_ms=7200000 WHERE tag_id='partner';
         BEGIN IMMEDIATE;
     """)
     try:
@@ -413,3 +414,22 @@ def test_manually_reviewed_edit_can_be_rescheduled(db):
     assert item(db)["stage"] == "review"
     action(db, "reschedule", T + 2 * M, due=T + 2 * H)
     assert tick(db, T + 2 * H) == 1
+
+
+def test_classmate_denied_even_outside_model_workflow(db):
+    db.execute("UPDATE person_tags SET is_primary=0")
+    db.execute("UPDATE person_tags SET is_primary=1 WHERE tag_id='classmate'")
+    send(db, "帮我取快递，明天下午三点见，行吗？")
+    msg = send(db, "帮我拿文件", work=False)
+    process_message(db, msg, T, selected={("plan_confirm", "task.plan", "open_plan")})
+    assert not count(db, "followups") and not count(db, "action_runs") and not count(db, "timer_jobs")
+
+
+def test_old_task_proposal_not_promoted_by_inference_after_group_change(db):
+    send(db, "能把实验数据发给我吗？")
+    db.execute("UPDATE person_tags SET is_primary=0")
+    db.execute("UPDATE person_tags SET is_primary=1 WHERE tag_id='classmate'")
+    send(db, "好，我下午四点前发给你。", T + M, own=True)
+    assert item(db, "task")["stage"] == "proposal"
+    action(db, "accept", T + 2 * M, "task", T + H)
+    assert item(db, "task")["stage"] == "active"

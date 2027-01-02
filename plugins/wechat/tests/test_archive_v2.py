@@ -11,6 +11,7 @@ from beeper_personal.archive import Archive
 from beeper_personal.archive_jobs import readonly, snapshot
 from beeper_personal.archive_schema import BASE
 from beeper_personal.archive_tools import register
+from beeper_personal.followup_rules import triage_excluded
 from beeper_personal.migration import migrate, verify
 
 V1 = """
@@ -94,6 +95,10 @@ def test_upgrade_explicit_reentrant_no_replay(old):
     assert initial == legacy.read_bytes()
     with closing(Archive(path)) as store:
         q = store.db.execute
+        assert dict(q("SELECT tag_id,name FROM tags WHERE tag_id IN ('merchant','stranger')")) == {
+            "merchant": "商家",
+            "stranger": "陌生人",
+        }
         assert q("SELECT value FROM meta WHERE key='heartbeat'").fetchone()[0] == "1234"
         assert q("SELECT cursor FROM cursors").fetchone()[0] == store.chat(KEY)["catchup"] == "page-2"
         assert q("SELECT rowid FROM message_fts WHERE message_fts MATCH '课程作业'").fetchone()[0] == 23
@@ -108,6 +113,64 @@ def test_upgrade_explicit_reentrant_no_replay(old):
         assert q("SELECT msg_pk FROM messages WHERE id='m1'").fetchone()[0] == 23
         verify(store.db)
     assert migrate(path, legacy)["unlinked"] == 0
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_add_groups_to_current_archive_without_reclassifying_contacts(tmp_path, offline):
+    path = tmp_path / "v2.sqlite3"
+    with closing(Archive(path)) as store:
+        store.db.executescript("""
+            DELETE FROM tags WHERE tag_id IN ('merchant','stranger');
+            INSERT INTO people(person_id,alias) VALUES ('p','demo');
+            INSERT INTO person_tags VALUES ('p','family',1),('p','silent',0);
+            INSERT INTO person_subscriptions VALUES ('p','material_request',1,300000);
+            """)
+    if offline:
+        assert migrate(path)["version"] == 2
+        with closing(readonly(path)) as db:
+            assert db.execute(
+                "SELECT count(*) FROM tags WHERE tag_id IN ('merchant','stranger')"
+            ).fetchone() == (2,)
+    for _ in range(2):
+        with closing(Archive(path)) as store:
+            q = store.db.execute
+            assert {
+                t for (t,) in q("SELECT tag_id FROM tags WHERE tag_id IN ('merchant','stranger')")
+            } == {"merchant", "stranger"}
+            assert not q(
+                "SELECT 1 FROM tag_subscriptions WHERE tag_id IN ('merchant','stranger')"
+            ).fetchone()
+            assert dict(q("SELECT tag_id,is_primary FROM person_tags WHERE person_id='p'")) == {
+                "family": 1,
+                "silent": 0,
+            }
+            assert (
+                q("SELECT wait_ms FROM person_subscriptions WHERE person_id='p'").fetchone()[0] == 300000
+            )
+            assert not triage_excluded(store.db, "p")
+            for group in ("merchant", "stranger"):
+                q("UPDATE person_tags SET is_primary=0 WHERE person_id='p'")
+                q("INSERT INTO person_tags VALUES('p',?,1)", (group,))
+                assert triage_excluded(store.db, "p")
+                store.db.rollback()
+
+
+def test_add_groups_refuses_to_replace_or_relabel_existing_user_tag(tmp_path):
+    path = tmp_path / "conflict.sqlite3"
+    with closing(Archive(path)) as store:
+        store.db.executescript("""
+            DELETE FROM tags WHERE tag_id IN ('merchant','stranger');
+            INSERT INTO tags(tag_id,name) VALUES('custom','陌生人');
+            INSERT INTO people(person_id,alias) VALUES ('p','demo');
+            INSERT INTO person_tags VALUES ('p','custom',1);
+            """)
+    with pytest.raises(RuntimeError, match="conflicts"):
+        Archive(path)
+    with closing(readonly(path)) as db:
+        assert db.execute("SELECT tag_id,name FROM tags WHERE name IN ('商家','陌生人')").fetchall() == [
+            ("custom", "陌生人")
+        ]
+        assert db.execute("SELECT * FROM person_tags").fetchall() == [("p", "custom", 1)]
 
 
 def test_upgrade_failure_rolls_back_schema_and_old_rows(old):

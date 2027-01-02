@@ -115,6 +115,10 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
     assert "历史正文" not in json.dumps(contacts, ensure_ascii=False)
     unbound = call(client, "list_wechat_contacts", READER, status="unbound")
     assert [row["msg_pk"] for row in unbound["contacts"]] == [9]
+    assert (
+        unbound["contacts"][0]["intake_mode"] == "excluded"
+        and not unbound["contacts"][0]["report_allowed"]
+    )
     tagged = call(client, "list_wechat_contacts", READER, tag="course_team")
     assert [row["person_id"] for row in tagged["contacts"]] == ["p"]
     assert call(client, "list_wechat_contacts", READER, tag="partner")["total"] == 0
@@ -122,10 +126,32 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
     assert call(client, "list_wechat_contacts", READER, offset=1)["next_offset"] is None
     call(client, "get_wechat_contact", READER, person_id="missing", fail=True)
     rules = call(client, "list_wechat_rules", READER)
-    assert set(rules["primary_tags"]) == {"classmate", "family", "partner"}
+    assert set(rules["primary_tags"]) == {"classmate", "family", "partner", "merchant", "stranger"}
+    policy = rules["inbox_policy"]
+    assert policy["primary_tag_modes"] == {
+        "family": "planning",
+        "partner": "planning",
+        "classmate": "notify_only",
+        "merchant": "excluded",
+        "stranger": "excluded",
+    }
+    assert policy["default_mode"] == "notify_only"
+    assert policy["exclusion_scope"] == "any_tag" and policy["exclusion_tags"] == [
+        "merchant",
+        "stranger",
+    ]
+    assert not policy["secondary_tags_grant_planning"] and not policy["personal_includes_grant_planning"]
+    assert policy["manual_followups_allowed"]
+    assert not policy["muted"]["report_allowed"] and policy["muted"]["preserves_local_analysis"]
+    assert not policy["modes"]["notify_only"]["auto_create"]
+    assert not policy["modes"]["excluded"]["analyze"] and not policy["modes"]["excluded"]["may_report"]
+    plan = next(e for e in rules["events"] if e["event_id"] == "plan_confirm")
+    assert {"action_id": "task.plan", "handler": "open_plan"} in plan["actions"]
     assert {t["tag_id"] for t in rules["tags"]} >= {"silent", "course_team"}
     assert {e["event_id"] for e in rules["events"]} >= {"reply_needed", "material_request"}
     full = info(client)
+    assert full["intake_mode"] == full["contact"]["intake_mode"] == "planning"
+    assert full["report_allowed"] and full["configured_event_ids"] == full["effective_event_ids"]
     assert full["contact"]["primary_tag"] == "family"
     assert set(full["contact"]["tags"]) == {"family", "course_team"}
     assert (
@@ -137,6 +163,84 @@ def test_contact_views_deduplicate_by_account_and_sender_without_chat_bodies(cli
     assert effective["material_request"]["tag_ids"] == ["course_team"]
     assert effective["material_request"]["wait_ms"] == 7_200_000
     assert not effective["plan_confirm"]["enabled"]
+
+
+@pytest.mark.parametrize(("tag", "name"), [("merchant", "商家"), ("stranger", "陌生人")])
+def test_group_exclusions_override_primary_and_individual_subscriptions(client, archive, tag, name):
+    catalog = call(client, "list_wechat_rules", READER)
+    excluded = {t["tag_id"]: t["name"] for t in catalog["tags"] if t["excludes_triage"]}
+    assert excluded == {"merchant": "商家", "stranger": "陌生人"}
+    assert not any(excluded.keys() & set(event["tag_ids"]) for event in catalog["events"])
+
+    created = apply(client, CONTACT, {**BIND, "primary_tag": tag})["after"]
+    assert created["triage_excluded"] and created["contact"]["tags"] == [tag]
+    assert created["intake_mode"] == "excluded" and not created["report_allowed"]
+    assert not any(s["configured"] for s in created["subscriptions"])
+    bound = call(client, "list_wechat_contacts", READER, tag=name)["contacts"]
+    assert len(bound) == 1 and bound[0]["triage_excluded"] and bound[0]["primary_tag"] == tag
+
+    old = info(client)["contact"]
+    updated = apply(
+        client,
+        CONTACT,
+        {
+            "person_id": "p",
+            "rule_version": old["rule_version"],
+            "tags": [*old["tags"], tag],
+            "include": ["reply_needed"],
+        },
+    )["after"]
+    assert updated["triage_excluded"] and updated["effective_event_ids"] == []
+    assert updated["contact"]["primary_tag"] == "family"
+    assert any(s["configured"] and s["override"] == "include" for s in updated["subscriptions"])
+    assert not any(s["enabled"] for s in updated["subscriptions"])
+    with board.connect(archive, write=True) as db:
+        db.execute("BEGIN IMMEDIATE")
+        process_message(db, 2, 200)
+        for table in ("episodes", "followups", "business_events", "timer_jobs"):
+            assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+    restored = apply(
+        client,
+        CONTACT,
+        {
+            "person_id": "p",
+            "rule_version": updated["contact"]["rule_version"],
+            "tags": old["tags"],
+        },
+    )["after"]
+    assert not restored["triage_excluded"] and "reply_needed" in restored["effective_event_ids"]
+    assert restored["contact"]["include"] == ["reply_needed"]
+    manual = apply(
+        client, FOLLOWUP, {**MANUAL, "person_id": created["contact"]["person_id"], "msg_pk": 9}
+    )
+    assert manual["after"]["state"] == "pending"
+    still_excluded = call(
+        client, "get_wechat_contact", READER, person_id=created["contact"]["person_id"]
+    )
+    assert not still_excluded["configured_event_ids"] and still_excluded["triage_excluded"]
+
+
+@pytest.mark.parametrize("primary", ["classmate", None])
+def test_secondary_planning_tag_and_explicit_rules_cannot_elevate_intake(archive, client, primary):
+    with board.connect(archive, write=True) as db, db:
+        db.execute("UPDATE person_tags SET is_primary=0")
+        if primary:
+            db.execute("INSERT INTO person_tags VALUES('p',?,1)", (primary,))
+        db.execute("INSERT INTO person_tags VALUES('p','partner',0)")
+        db.execute("UPDATE person_subscriptions SET enabled=1")
+    contact = info(client)
+    assert contact["contact"]["primary_tag"] == primary
+    assert contact["intake_mode"] == contact["contact"]["intake_mode"] == "notify_only"
+    assert contact["report_allowed"] and not contact["triage_excluded"]
+    assert "plan_confirm" in contact["configured_event_ids"] and not contact["effective_event_ids"]
+    assert any(s["configured"] for s in contact["subscriptions"])
+    assert not any(s["enabled"] for s in contact["subscriptions"])
+    assert (
+        call(client, "list_wechat_contacts", READER, status="bound")["contacts"][0]["intake_mode"]
+        == "notify_only"
+    )
+    assert call(client, "list_wechat_rules", READER, person_id="p")["intake_mode"] == "notify_only"
+    assert apply(client, FOLLOWUP, MANUAL)["after"]["state"] == "pending"
 
 
 def test_history_and_mutations_reject_ineligible_and_unrelated_records(client):
@@ -229,6 +333,8 @@ def test_rule_change_updates_wait_once_and_rejects_stale_previews(client, archiv
     assert board_snapshot(archive) == [(2, "pending", 900_200)]
     updated = info(client)
     assert updated["contact"]["muted"] and updated["contact"]["wait_minutes"] == 15
+    assert updated["intake_mode"] == "planning" and not updated["report_allowed"]
+    assert "reply_needed" in updated["effective_event_ids"]
     assert updated["contact"]["tags"] == contact["tags"]
     assert updated["contact"]["exclude"] == ["plan_confirm"]
     assert updated["contact"]["rule_version"] != target["rule_version"]

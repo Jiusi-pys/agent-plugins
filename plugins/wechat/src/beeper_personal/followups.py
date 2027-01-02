@@ -10,7 +10,17 @@ import sqlite3
 import uuid
 from datetime import datetime
 
-from .followup_rules import BURST, EPISODE_GAP, MINUTE, answer, compact, deadline, matchers, quiet_until
+from .followup_rules import (
+    BURST,
+    EPISODE_GAP,
+    MINUTE,
+    answer,
+    compact,
+    deadline,
+    intake_mode,
+    matchers,
+    quiet_until,
+)
 
 
 def _current(db, fid, revision=None):
@@ -71,7 +81,7 @@ def _change(db, item, now, reason, **changes):
     return revise(db, item["followup_id"], item["revision"], now, reason, **changes)
 
 
-def _plan(db, scope, events, now, *, msg=None, episode=None, item=None, allowed=()):
+def _plan(db, scope, events, now, *, msg=None, episode=None, item=None, allowed=(), selected=None):
     """One run per configured action per scope, all causal events retained by reference."""
     actions = {}
     for event in events:
@@ -86,6 +96,8 @@ def _plan(db, scope, events, now, *, msg=None, episode=None, item=None, allowed=
         ):
             handler, aid = row["handler"], row["action_id"]
             params = json.loads(row["params_json"])
+            if selected is not None and (event, aid, handler) not in selected:
+                continue
             if handler not in allowed:
                 continue
             if handler == "suggest_task":
@@ -186,6 +198,7 @@ def _pending(db, key, person):
 
 def _new(db, message, person, event, now, *, task_action=None, due=None):
     kind = "task" if task_action else "reply"
+    direct = task_action == "task.plan"
     origin = (message["account_id"], message["chat_id"], message["id"], kind, task_action)
     cursor = db.execute(
         "INSERT INTO followups(account_id,chat_id,origin_key,person_id,event_id,kind,opened_ms,due_ms,stage)"
@@ -198,11 +211,11 @@ def _new(db, message, person, event, now, *, task_action=None, due=None):
             kind,
             message["ts"],
             due,
-            "proposal" if task_action else "active",
+            "proposal" if task_action and not direct else "active",
         ),
     )
     row = _current(db, cursor.lastrowid)
-    _history(db, row, "suggested" if task_action else "opened", now)
+    _history(db, row, "planned" if direct else "suggested" if task_action else "opened", now)
     return row
 
 
@@ -281,13 +294,57 @@ def _suggest(db, message, person, event, action, now):
     _link(db, fid, message["msg_pk"])
 
 
-def _incoming(db, message, person, episode, now):
+def _open_plan(db, message, person, now):
+    # One active local task for a repeated, explicitly confirmed plan within a burst.
+    # No model-supplied timestamps or external delivery of any kind.
+    if (
+        intake_mode(db, person) != "planning"
+        or message["kind"] != "TEXT"
+        or not compact(message["text"])
+    ):
+        return
+    previous = db.execute(
+        """SELECT f.followup_id,m.text FROM followups f
+       JOIN followup_messages l USING(followup_id) JOIN messages m USING(msg_pk)
+       JOIN followup_history h ON h.followup_id=f.followup_id AND h.revision=1
+       WHERE f.account_id=? AND f.chat_id=? AND f.person_id=? AND l.role='source'
+       AND h.reason_code='planned' AND f.opened_ms BETWEEN ? AND ?
+       AND m.deleted=0 AND m.edited_at IS NULL""",
+        (message["account_id"], message["chat_id"], person, message["ts"] - BURST, message["ts"]),
+    )
+    text = compact(message["text"])
+    fid = next((r[0] for r in previous if compact(r[1]) == text), None)
+    if fid is None:
+        due = deadline(message["text"], message["ts"])
+        fid = _new(db, message, person, "plan_confirm", now, task_action="task.plan", due=due)[
+            "followup_id"
+        ]
+    _link(db, fid, message["msg_pk"])
+    db.execute(
+        "UPDATE business_events SET followup_id=? WHERE scope_key=? AND event_id='plan_confirm'",
+        (fid, f"msg:{message['msg_pk']}"),
+    )
+
+
+def _incoming(db, message, person, episode, now, selected=None):
     key = message["account_id"], message["chat_id"]
     mid, ts = message["msg_pk"], message["ts"]
     reply = _pending(db, key, person)
     subs = _subscriptions(db, person)
-    hits = matchers(message["text"]) if message["kind"] == "TEXT" else set()
-    events = [event for event, sub in subs.items() if sub["matcher"] in hits]
+    if selected is None:
+        hits = matchers(message["text"]) if message["kind"] == "TEXT" else set()
+        events = [event for event, sub in subs.items() if sub["matcher"] in hits]
+    else:
+        # The model can narrow a user's subscription, never add a route.
+        events = sorted({e for e, _, _ in selected if e in subs})
+    # Local regex fallback never grants permission to create an active plan.
+    allowed = {"open_reply", "suggest_task"}
+    if (
+        selected == {("plan_confirm", "task.plan", "open_plan")}
+        and message["kind"] == "TEXT"
+        and compact(message["text"])
+    ):
+        allowed = {"open_plan"}
     scope = f"msg:{mid}"
     actions = _plan(
         db,
@@ -296,8 +353,12 @@ def _incoming(db, message, person, episode, now):
         now,
         msg=mid,
         episode=episode,
-        allowed={"open_reply", "suggest_task"},
+        allowed=allowed,
+        selected=selected,
     )
+    if ("open_plan", "task.plan") in actions:
+        _open_plan(db, message, person, now)
+        return
     reply_events = {e for (h, _), src in actions.items() if h == "open_reply" for e in src}
     if reply_events:
         event = _best(reply_events, subs)
@@ -334,6 +395,15 @@ def _tasks(db, reply):
            AND t.kind='task' AND t.state='pending' AND t.stage='proposal'""",
         (reply["followup_id"],),
     ).fetchall()
+
+
+def _can_plan(db, person, msg_pk):
+    receipt = db.execute(
+        "SELECT received_mode FROM message_work WHERE msg_pk=? AND change_key='initial'", (msg_pk,)
+    ).fetchone()
+    if receipt and receipt[0] != "planning":
+        return False
+    return intake_mode(db, person) == "planning"
 
 
 def _answer(db, reply, message, now):
@@ -384,7 +454,7 @@ def _answer(db, reply, message, now):
         return
     _link(db, fid, mid, "reply")
     _change(db, reply, now, "answered", state="done")
-    if result == "commit" and tasks:
+    if result == "commit" and tasks and _can_plan(db, reply["person_id"], mid):
         _commit(db, tasks[0], now, deadline(message["text"], message["ts"]), msg=mid)
     elif result == "decline" and tasks:
         _link(db, tasks[0]["followup_id"], mid, "reply")
@@ -455,7 +525,7 @@ def _verified_sources(db, item):
     )
 
 
-def process_message(db, msg_pk, now_ms):
+def process_message(db, msg_pk, now_ms, *, selected=None):
     """Consume a live or explicitly bounded catch-up message by stable archive key."""
     row = db.execute(
         """SELECT m.* FROM messages m JOIN accounts a USING(account_id)
@@ -506,9 +576,10 @@ def process_message(db, msg_pk, now_ms):
     if not who:
         return
     person = who[0]
-    if not _subscriptions(db, person):
+    # Local fallback and recovery must honor the same ceiling as model decisions.
+    if not _can_plan(db, person, msg_pk) or not _subscriptions(db, person):
         return
-    _incoming(db, row, person, _episode(db, row, person), now_ms)
+    _incoming(db, row, person, _episode(db, row, person), now_ms, selected)
 
 
 def refresh_policy(db, person_id, now_ms):

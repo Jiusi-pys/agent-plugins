@@ -7,7 +7,10 @@
       "args": [
         "-c",
         "exec \"$HOME/projects/beeper-personal/scripts/run.sh\" stdio-social"
-      ]
+      ],
+      "env": {
+        "WECHAT_SOCIAL_REVISION": "2b5e9eb0073cef39"
+      }
     }
   }
 }
